@@ -1,0 +1,17 @@
+---
+import EmCashMembership from "@simplethingsltd/emdash-memberships/components/EmCashMembership.astro";
+import { getReaderCapabilities } from "@simplethingsltd/emdash-memberships/site";
+const reader = await getReaderCapabilities(Astro.request);
+Astro.response.headers.set("Cache-Control", "private, no-store");
+---
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8" /><title>Memberships build test</title></head>
+  <body>
+    <main>
+      <h1>Workshop library</h1>
+      {reader.verified ? <p>Signed in for the workshop.</p> : <p>Sign in for the workshop.</p>}
+      <EmCashMembership returnPath="/" text="Test billing controls" />
+    </main>
+  </body>
+</html>

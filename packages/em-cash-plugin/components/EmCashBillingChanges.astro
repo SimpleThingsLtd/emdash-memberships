@@ -1,0 +1,105 @@
+---
+import { billingChangeOptions, isSameSitePost, submitBillingChange } from "../dist/site.js";
+
+interface Props {
+	/** Supply the parsed form if the account page has already read its request body. */
+	submittedForm?: FormData | null;
+	action?: string;
+}
+const { action = Astro.url.pathname } = Astro.props;
+let submitted = Astro.props.submittedForm;
+if (!submitted && Astro.request.method === "POST" && !Astro.request.bodyUsed && isSameSitePost(Astro.request)) {
+	submitted = await Astro.request.clone().formData().catch(() => null);
+}
+const intent = submitted?.get("intent");
+const result = intent === "billing-change" && submitted ? await submitBillingChange(Astro.request, submitted) : null;
+const { memberships } = await billingChangeOptions(Astro.request);
+const review = intent === "review-cancellation" && Astro.request.method === "POST" && isSameSitePost(Astro.request);
+const date = (value: string) => new Date(value).toLocaleDateString("en-GB", { timeZone: "UTC", dateStyle: "long" });
+const billingPolicy = (policy: "always_invoice" | "none") => policy === "always_invoice"
+	? "Stripe will invoice prorated charges or credits when the plan changes."
+	: "The publisher applies no prorated charges or credits. A new billing interval can start a new invoice.";
+---
+{result && <p role="status">{result.message}</p>}
+{memberships.map((member) => {
+	const reviewing = review && submitted?.get("membershipKey") === member.membershipKey;
+	const reason = reviewing ? member.reasons.find((item) => item.id === submitted?.get("reasonId")) : undefined;
+	const renews = !member.cancelling && ["active", "trialing"].includes(member.status);
+	return <section class="em-cash-billing-changes" aria-label={`Manage ${member.name}`}>
+		<h2>Manage {member.name}</h2>
+		<p>Current membership · {member.currentTerms}</p>
+		{reviewing ? <>
+			<h3>Review cancellation</h3>
+			{reason && <p>Reason: {reason.label}</p>}
+			{reason?.offer && <form method="post" action={action}>
+				<input type="hidden" name="intent" value="billing-change" />
+				<input type="hidden" name="membershipKey" value={member.membershipKey} />
+				<input type="hidden" name="reasonId" value={reason.id} />
+				<input type="hidden" name="quote" value={reason.quote} />
+				<input type="hidden" name="requestId" value={crypto.randomUUID()} />
+				<p>Offer to stay: {reason.offer}</p>
+				{reason.operation === "switch" && <p>{billingPolicy(member.proration)}</p>}
+				{member.cancelling && <p>Accepting this offer will also reverse your scheduled cancellation.</p>}
+				<button type="submit" name="choice" value="accept_offer">{reason.operation === "switch" && member.switches === "approval" ? "Request publisher approval" : "Accept offer"}</button>
+			</form>}
+			<form method="post" action={action}>
+				<input type="hidden" name="intent" value="billing-change" />
+				<input type="hidden" name="membershipKey" value={member.membershipKey} />
+				<input type="hidden" name="reasonId" value={reason?.id ?? ""} />
+				<input type="hidden" name="requestId" value={crypto.randomUUID()} />
+				<p>End billing at the end of this period, or cancel immediately. Separately granted access follows its own expiry.</p>
+				<button type="submit" name="choice" value="cancel_at_end">Cancel at period end</button>
+				<button type="submit" name="choice" value="cancel_now">Cancel immediately</button>
+			</form>
+			<a href={action}>Keep current membership</a>
+		</> : <>
+			{renews && member.choices.length > 0 && <form method="post" action={action}>
+				<input type="hidden" name="intent" value="billing-change" />
+				<input type="hidden" name="membershipKey" value={member.membershipKey} />
+				<input type="hidden" name="requestId" value={crypto.randomUUID()} />
+				<label>New membership plan <select name="plan" required>
+					<option value="">Choose a plan or interval</option>
+					{member.choices.map((plan) => <option value={JSON.stringify([plan.ruleId, plan.interval, plan.quote])}>{plan.label}</option>)}
+				</select></label>
+				<p>{billingPolicy(member.proration)}</p>
+				<button type="submit" name="choice" value="switch">{member.switches === "approval" ? "Request publisher approval" : "Confirm plan change"}</button>
+			</form>}
+			{(renews || member.cancelling || member.status === "paused") && <form method="post" action={action}>
+				<input type="hidden" name="intent" value="billing-change" />
+				<input type="hidden" name="membershipKey" value={member.membershipKey} />
+				<input type="hidden" name="requestId" value={crypto.randomUUID()} />
+				{renews ? <>
+					<p>Pausing stops collection of new invoices and suspends access under this membership until you resume.</p>
+					<button type="submit" name="choice" value="pause">Pause billing and access</button>
+				</> : <>
+					<input type="hidden" name="quote" value={member.resumeQuote} />
+					<p>{member.cancelling ? (member.stopAt ? `This membership is set to end on ${date(member.stopAt)}.` : "This membership ends after the current billing period.") : "This membership is paused."}</p>
+					<p>Resume billing at the current membership price. Restarting a Stripe-paused subscription can generate an invoice today.</p>
+					<button type="submit" name="choice" value="resume">Resume membership</button>
+				</>}
+			</form>}
+			<form method="post" action={action}>
+				<input type="hidden" name="intent" value="review-cancellation" />
+				<input type="hidden" name="membershipKey" value={member.membershipKey} />
+				<label>Cancellation reason <select name="reasonId">
+					<option value="">Prefer not to say</option>
+					{member.reasons.map((item) => <option value={item.id}>{item.label}</option>)}
+				</select></label>
+				<button type="submit">Review cancellation options</button>
+			</form>
+		</>}
+		{member.changes.length > 0 && <details>
+			<summary>Recent membership changes</summary>
+			<ul>{member.changes.map((change) => <li>
+				{change.title} · {change.state === "approval" ? "Awaiting publisher approval" : change.state}
+				{change.message && <p>{change.message}</p>}
+				{change.state === "approval" && <form method="post" action={action}>
+					<input type="hidden" name="intent" value="billing-change" />
+					<input type="hidden" name="membershipKey" value={member.membershipKey} />
+					<input type="hidden" name="changeId" value={change.id} />
+					<button name="choice" value="withdraw">Withdraw request</button>
+				</form>}
+			</li>)}</ul>
+		</details>}
+	</section>;
+})}

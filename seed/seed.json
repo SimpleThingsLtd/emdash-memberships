@@ -1,0 +1,32 @@
+{
+  "version": "1",
+  "meta": { "name": "Memberships test site" },
+  "settings": { "title": "Workshop library" },
+  "collections": [
+    {
+      "slug": "posts",
+      "label": "Posts",
+      "labelSingular": "Post",
+      "supports": ["drafts", "revisions", "search"],
+      "fields": [
+        { "slug": "title", "label": "Title", "type": "string", "required": true, "searchable": true },
+        { "slug": "excerpt", "label": "Excerpt", "type": "text", "searchable": true },
+        { "slug": "content", "label": "Content", "type": "portableText" }
+      ]
+    }
+  ],
+  "content": {
+    "posts": [
+      {
+        "id": "test-workshop",
+        "slug": "the-case-for-static",
+        "status": "published",
+        "data": {
+          "title": "A workshop recording",
+          "excerpt": "Try the first exercise.",
+          "content": [{ "_type": "block", "style": "normal", "children": [{ "_type": "span", "text": "The recording includes a worked example." }] }]
+        }
+      }
+    ]
+  }
+}

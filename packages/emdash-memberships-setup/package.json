@@ -1,0 +1,26 @@
+{
+  "name": "@simplethingsltd/emdash-memberships-setup",
+  "version": "0.1.5",
+  "private": true,
+  "description": "Directory setup guide for EmDash Memberships. It installs nothing and requests no permissions.",
+  "type": "module",
+  "license": "MIT",
+  "keywords": ["emdash-plugin", "membership", "paywall", "stripe"],
+  "exports": {
+    ".": "./src/plugin.ts"
+  },
+  "files": ["dist", "docs", "LICENSE", "README.md", "emdash-plugin.jsonc", "icon.png"],
+  "scripts": {
+    "build": "emdash-plugin build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "validate": "emdash-plugin validate"
+  },
+  "devDependencies": {
+    "@emdash-cms/blocks": "1.8.0",
+    "@emdash-cms/plugin-cli": "^0.13.8",
+    "emdash": "1.8.0",
+    "typescript": "^5.9.2",
+    "vitest": "^3.2.4"
+  }
+}

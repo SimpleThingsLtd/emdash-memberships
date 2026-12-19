@@ -1,0 +1,92 @@
+---
+/**
+ * Shown for an owned billing record, including one without content access. The button
+ * opens Stripe's billing portal, where they can change their card or cancel.
+ * It posts `{ returnPath, ruleId }`; the server opens the portal only for a
+ * Stripe customer the browser's session already holds.
+ *
+ * Unstyled apart from stable `em-cash-membership*` class names. Import
+ * `@simplethingsltd/emdash-memberships/styles.css` for the default look.
+ */
+interface Props {
+	/** Path on this site to come back to from the billing portal. */
+	returnPath: string;
+	/**
+	 * Which membership to manage, when the reader may hold several. Without
+	 * it the portal opens for the reader's newest live membership.
+	 */
+	ruleId?: string;
+	/** Opaque selector from membership status's billingMemberships. */
+	membershipKey?: string;
+	/** Button text. */
+	label?: string;
+	/** The line beside the button. */
+	text?: string;
+}
+
+const {
+	returnPath,
+	ruleId,
+	membershipKey,
+	label = "Manage membership",
+	text = "You are reading this as a member.",
+} = Astro.props;
+---
+
+<aside
+	class="em-cash-membership"
+	data-em-cash-membership
+	data-return-path={returnPath}
+	data-rule-id={ruleId}
+	data-membership-key={membershipKey}
+>
+	<p class="em-cash-membership__text">{text}</p>
+	<button
+		type="button"
+		class="em-cash-membership__button em-cash-button em-cash-button--secondary"
+		data-em-cash-portal
+	>
+		{label}
+	</button>
+	<p class="em-cash-membership__status" data-em-cash-portal-status role="status"></p>
+</aside>
+
+<script is:inline>
+	document.querySelectorAll("[data-em-cash-membership]").forEach((root) => {
+		// This script is repeated for every use of the component on a page.
+		// Each button is wired once, so a press sends one request.
+		if (root.hasAttribute("data-em-cash-bound")) return;
+		root.setAttribute("data-em-cash-bound", "");
+		const button = root.querySelector("[data-em-cash-portal]");
+		const status = root.querySelector("[data-em-cash-portal-status]");
+		if (!button || !status) return;
+
+		button.addEventListener("click", async () => {
+			status.textContent = "Opening the billing portal...";
+			try {
+				const ruleId = root.getAttribute("data-rule-id");
+				const membershipKey = root.getAttribute("data-membership-key");
+				const response = await fetch("/_emdash/api/plugins/em-cash/portal", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({
+						returnPath: root.getAttribute("data-return-path") ?? "/",
+						...(ruleId ? { ruleId } : {}),
+						...(membershipKey ? { membershipKey } : {}),
+					}),
+				});
+				const payload = await response.json();
+				const data = payload?.data;
+				if (!response.ok || !data?.url) {
+					throw new Error(
+						data?.error ?? payload?.error?.message ?? "Unable to open the billing portal",
+					);
+				}
+				window.location.href = data.url;
+			} catch (error) {
+				status.textContent =
+					error instanceof Error ? error.message : "Unable to open the billing portal";
+			}
+		});
+	});
+</script>

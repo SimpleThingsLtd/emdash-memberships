@@ -1,0 +1,195 @@
+---
+import {
+	buildPlanCheckoutRequest,
+	formatMoney,
+	returnPathname,
+	type MembershipPlan,
+} from "../dist/site.js";
+import EmCashPurchaseVerification from "./EmCashPurchaseVerification.astro";
+
+/**
+ * Plan buttons for a membership page. Each button names a rule, a billing
+ * interval and a return path. The server reads the price and scope from the
+ * rule; nothing about money is sent from the browser.
+ *
+ * Unstyled apart from stable `em-cash-subscribe*` class names. Import
+ * `@simplethingsltd/emdash-memberships/styles.css` for the default look.
+ */
+interface Props {
+	/** From `listMembershipPlans`. */
+	plans: MembershipPlan[];
+	origin?: Parameters<typeof buildPlanCheckoutRequest>[0]["origin"];
+	/** Path on this site Stripe sends the reader back to. */
+	returnPath: string;
+	/** Page to revisit after email verification, e.g. the article that led to these plans. */
+	verificationReturnPath?: string;
+	/** False shows a "card checkout is disabled" line instead of the buttons. */
+	stripeEnabled?: boolean;
+	/**
+	 * Show "Already bought this? Sign in". A page that has its own sign-in
+	 * line, such as the membership page, turns it off.
+	 */
+	showSignIn?: boolean;
+	/** The site's sign-in page (EM_CASH_SIGNIN_PATH). Default "/account". */
+	signInPath?: string;
+	checkoutFormPath?: string;
+	/** Use the site's server-rendered verification form when its public signin API is closed. */
+	verificationMode?: "inline" | "redirect";
+}
+
+const {
+	plans,
+	origin,
+	returnPath,
+	verificationReturnPath,
+	stripeEnabled = true,
+	showSignIn = true,
+	signInPath = "/account",
+	checkoutFormPath = "/membership/checkout",
+	verificationMode = "inline",
+} = Astro.props;
+
+const verifyFrom = returnPathname(verificationReturnPath ?? Astro.url.pathname);
+const signInHref = `${signInPath}?from=${encodeURIComponent(verifyFrom)}`;
+
+// A plan's name and description are the owner's plain text. Astro escapes
+// them like any other text; they are never rendered as HTML. A plan without
+// a name is described by what it covers.
+const cards = plans.map((plan) => ({
+	ruleId: plan.ruleId,
+	teamSeatsMax: plan.teamSeatsMax,
+	heading:
+		plan.name ??
+		(plan.scopeType === "site" ? "Full site membership" : `${plan.scopeKey} membership`),
+	description: plan.description ?? null,
+	promotionCodes: plan.promotionCodes,
+	trial: plan.trialDays ? `First-time subscribers get a ${plan.trialDays}-day free trial.` : null,
+	offers: plan.offers.map((offer) => ({
+		availability: offer.availability,
+		label: plan.name
+			? `Subscribe to ${plan.name} for ${formatMoney(offer.price, plan.currency)} a ${offer.interval}${plan.teamSeatsMax ? " per seat" : ""}`
+			: `Subscribe for ${formatMoney(offer.price, plan.currency)} a ${offer.interval}${plan.teamSeatsMax ? " per seat" : ""}`,
+		payload: JSON.stringify(
+			buildPlanCheckoutRequest({
+				ruleId: plan.ruleId,
+				returnPath,
+				interval: offer.interval,
+				origin,
+			}),
+		),
+	})),
+}));
+---
+
+{
+	cards.length > 0 && (
+		<section
+			class="em-cash-subscribe"
+			data-em-cash-subscribe
+			data-verification-mode={verificationMode}
+			data-verification-return-path={verificationReturnPath ? verifyFrom : undefined}
+		>
+			{cards.map((card) => (
+				<div class="em-cash-subscribe__plan">
+					<h2 class="em-cash-subscribe__title">{card.heading}</h2>
+					{card.description && (
+						<p class="em-cash-subscribe__description">{card.description}</p>
+					)}
+					{card.trial && <p class="em-cash-subscribe__meta">{card.trial}</p>}
+					<form method="post" action={checkoutFormPath} class="em-cash-subscribe__actions">
+						<input type="hidden" name="verificationFrom" value={verifyFrom} />
+						{card.promotionCodes && <label>Promotion code (optional) <input name="promotionCode" maxlength="48" autocomplete="off" /></label>}
+						{card.teamSeatsMax && <label>Seats <input name="quantity" type="number" min="1" max={card.teamSeatsMax} value="1" required /></label>}
+						{stripeEnabled &&
+							card.offers.map((offer, index) => (
+								<button
+									type="submit" name="checkout" value={offer.payload}
+									class:list={[
+										"em-cash-subscribe__button",
+										"em-cash-button",
+										index === 0
+											? "em-cash-subscribe__button--primary em-cash-button--primary"
+											: "em-cash-subscribe__button--secondary em-cash-button--secondary",
+									]}
+									data-em-cash-plan
+									data-checkout-payload={offer.payload}
+								>
+									{offer.label}
+									{offer.availability?.ended ? " · offer ended" : offer.availability?.remaining != null ? ` · ${offer.availability.remaining} places available` : ""}
+								</button>
+							))}
+					</form>
+				</div>
+			))}
+			{!stripeEnabled && (
+				<p class="em-cash-subscribe__meta">
+				Card checkout is currently unavailable.
+				</p>
+			)}
+			<p class="em-cash-subscribe__status" data-em-cash-subscribe-status role="status"></p>
+			{verificationMode === "inline" && <EmCashPurchaseVerification returnPath={verifyFrom} />}
+			<p data-em-cash-management hidden><a href={signInPath}>Manage your membership or recover access</a></p>
+			{showSignIn && (
+				<p class="em-cash-subscribe__signin">
+					Already bought this? <a href={signInHref}>Sign in</a>
+				</p>
+			)}
+		</section>
+	)
+}
+
+<script is:inline>
+	document.querySelectorAll("[data-em-cash-subscribe]").forEach((root) => {
+		// This script is repeated for every use of the component on a page.
+		// Each block of buttons is wired once, so a press sends one request.
+		if (root.hasAttribute("data-em-cash-bound")) return;
+		root.setAttribute("data-em-cash-bound", "");
+		const status = root.querySelector("[data-em-cash-subscribe-status]");
+		if (!status) return;
+
+		root.querySelectorAll("[data-em-cash-plan]").forEach((button) => {
+			button.addEventListener("click", async (event) => {
+				event.preventDefault();
+				button.disabled = true;
+				status.textContent = "Creating Stripe Checkout...";
+				try {
+					const response = await fetch("/_emdash/api/plugins/em-cash/checkout", {
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify({
+							...JSON.parse(button.getAttribute("data-checkout-payload")),
+							promotionCode: button.form?.elements.namedItem("promotionCode")?.value.trim() || undefined,
+							...(button.form?.elements.namedItem("quantity") ? { quantity: Number(button.form.elements.namedItem("quantity").value) } : {}),
+						}),
+					});
+					const payload = await response.json();
+					const data = payload?.data;
+					if (data?.verificationRequired) {
+						if (root.getAttribute("data-verification-mode") === "redirect") {
+							const target = new URL(data.verificationUrl, window.location.href);
+							if (target.origin !== window.location.origin) throw new Error("Email verification is unavailable. Please use the account page.");
+							const from = root.getAttribute("data-verification-return-path");
+							if (from) target.searchParams.set("from", from);
+							window.location.href = target.href;
+							return;
+						}
+						root.querySelector("[data-em-cash-purchase-verification]").hidden = false;
+						status.textContent = data.error;
+						return;
+					}
+					if (data?.managementUrl) root.querySelector("[data-em-cash-management]").hidden = false;
+					if (!response.ok || !data?.enabled || !data?.redirectUrl) {
+						throw new Error(data?.error ?? payload?.error?.message ?? "Unable to start checkout");
+					}
+
+					window.location.href = data.redirectUrl;
+				} catch (error) {
+					status.textContent =
+						error instanceof Error ? error.message : "Unable to start Stripe checkout";
+				} finally {
+					button.disabled = false;
+				}
+			});
+		});
+	});
+</script>

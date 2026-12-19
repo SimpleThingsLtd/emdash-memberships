@@ -1,0 +1,13 @@
+---
+interface Props {
+	id: string;
+	label?: string;
+	endpoint?: string;
+}
+const { id, label = "Download", endpoint = `/downloads/${encodeURIComponent(id)}` } = Astro.props;
+const requestId = crypto.randomUUID();
+---
+<form method="post" action={endpoint}>
+	<input type="hidden" name="requestId" value={requestId} />
+	<button type="submit">{label}</button>
+</form>

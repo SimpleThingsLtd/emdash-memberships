@@ -1,0 +1,133 @@
+---
+interface Props {
+	signInPath?: string;
+}
+const { signInPath = "/account" } = Astro.props;
+---
+<section data-em-cash-teams data-account-path={signInPath} hidden>
+	<h2>Teams</h2>
+	<div data-teams-list></div>
+	<form data-team-join hidden>
+		<label>Team ID <input name="teamId" required /></label>
+		<label>Join token (if supplied) <input name="token" /></label>
+		<button type="submit">Join team</button>
+	</form>
+	<button type="button" data-show-join>Join a team</button>
+	<p data-team-status role="status"></p>
+</section>
+<script is:inline>
+	document.querySelectorAll("[data-em-cash-teams]").forEach(async root => {
+		if (root.dataset.bound) return;
+		root.dataset.bound = "true";
+		const list = root.querySelector("[data-teams-list]");
+		const status = root.querySelector("[data-team-status]");
+		const join = root.querySelector("[data-team-join]");
+		const request = async payload => {
+			const response = await fetch("/_emdash/api/plugins/em-cash/teams", {
+				method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+			});
+			const body = await response.json();
+			if (!response.ok || body.data?.error) throw new Error(body.data?.error || body.error?.message || "Team operation failed.");
+			return body.data;
+		};
+		const el = (tag, text) => {
+			const node = document.createElement(tag);
+			node.textContent = text;
+			return node;
+		};
+		const actionButton = (label, callback) => {
+			const button = el("button", label);
+			button.type = "button";
+			button.addEventListener("click", () => run(callback, button));
+			return button;
+		};
+		const run = async (callback, button) => {
+			button.disabled = true;
+			try { await callback(); await load(); }
+			catch (error) { status.textContent = error.message; }
+			finally { button.disabled = false; }
+		};
+		const url = new URL(window.location.href);
+		const teamId = url.searchParams.get("team") || sessionStorage.getItem("em-cash-team-id");
+		if (teamId) {
+			join.hidden = false;
+			join.elements.teamId.value = teamId;
+			join.elements.token.value = url.searchParams.get("join") || sessionStorage.getItem("em-cash-team-token") || "";
+			sessionStorage.setItem("em-cash-team-id", teamId);
+			sessionStorage.setItem("em-cash-team-token", join.elements.token.value);
+		}
+		root.querySelector("[data-show-join]").addEventListener("click", () => { join.hidden = !join.hidden; });
+		join.addEventListener("submit", event => {
+			event.preventDefault();
+			run(async () => {
+				await request({ action: "join", teamId: join.elements.teamId.value, token: join.elements.token.value });
+				join.hidden = true;
+				sessionStorage.removeItem("em-cash-team-id");
+				sessionStorage.removeItem("em-cash-team-token");
+				status.textContent = "Joined the team.";
+			}, join.querySelector("button"));
+		});
+		const load = async () => {
+			const data = await request({ action: "list" });
+			root.hidden = false;
+			list.replaceChildren();
+			for (const team of data.teams) {
+				const card = el("div", "");
+				card.append(el("h3", team.name), el("p", `${team.complimentary ? "Complimentary team" : "Recurring membership"} · ${team.usedSeats} of ${team.seats} seats · ${team.status}`));
+				if (!team.managed) {
+					if (!team.joined) card.append(actionButton("Accept invitation / join", async () => {
+						await request({ action: "join", teamId: team.id });
+						status.textContent = "Team membership confirmed.";
+					}));
+					list.append(card);
+					continue;
+				}
+				card.append(el("p", `Owner: ${team.ownerEmail}`), el("p", `Team ID: ${team.id}`));
+				if (team.domain) card.append(el("p", `Verified domain: ${team.domain}`));
+				for (const email of [...team.members, ...team.invites]) {
+					const administrator = team.admins.includes(email);
+					const row = el("div", email + (team.invites.includes(email) ? " (invited)" : "") + (administrator ? " · Administrator" : " · Member"));
+					row.append(actionButton(administrator ? "Make member" : "Make administrator", async () => { await request({ action: "role", teamId: team.id, email, role: administrator ? "member" : "admin" }); status.textContent = "Role updated."; }));
+					row.append(actionButton("Remove", async () => { await request({ action: "remove", teamId: team.id, email }); status.textContent = "Removed."; }));
+					card.append(row);
+				}
+				const settings = el("form", "");
+				const name = el("input", "");
+				name.value = team.name; name.required = true; name.maxLength = 80; name.setAttribute("aria-label", "Team name");
+				const domain = el("input", "");
+				domain.value = team.domain || ""; domain.setAttribute("aria-label", "Verified join domain"); domain.placeholder = "example.org";
+				const save = el("button", "Save team settings");
+				settings.append(name, domain, save);
+				settings.addEventListener("submit", event => { event.preventDefault(); run(async () => { await request({ action: "configure", teamId: team.id, name: name.value, domain: domain.value }); status.textContent = "Team settings updated."; }, save); });
+				card.append(settings);
+				const form = el("form", "");
+				const email = el("input", "");
+				email.type = "email"; email.required = true; email.setAttribute("aria-label", "Invite email");
+				const submit = el("button", "Invite by email");
+				form.append(email, submit);
+				form.addEventListener("submit", event => {
+					event.preventDefault();
+					run(async () => { await request({ action: "invite", teamId: team.id, email: email.value }); status.textContent = "Invitation saved."; }, submit);
+				});
+				card.append(form, actionButton("Rotate join link", async () => {
+					const data = await request({ action: "rotate", teamId: team.id });
+					const link = new URL(root.dataset.accountPath, window.location.origin);
+					link.searchParams.set("team", team.id);
+					link.searchParams.set("join", data.token);
+					status.textContent = link.href;
+				}));
+				if (team.canResize) {
+				const quantity = el("input", "");
+				quantity.type = "number"; quantity.min = String(team.usedSeats); quantity.max = String(team.maxSeats); quantity.value = String(team.pendingQuantity ?? team.seats);
+				quantity.setAttribute("aria-label", "Seat count");
+				card.append(quantity, actionButton(team.pending ? "Retry pending seat change" : "Change seats", async () => {
+					const data = await request({ action: "resize", teamId: team.id, quantity: Number(quantity.value) });
+					status.textContent = data.team.pending ? "Awaiting Stripe payment confirmation." : "Seats updated.";
+				}));
+				}
+				list.append(card);
+			}
+		};
+		try { await load(); } catch { /* A reader with no verified email can sign in first. */ }
+	});
+</script>

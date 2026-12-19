@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.astro/
+.wrangler/
+.emdash/
+.env*
+.dev.vars*
+uploads/
+*.db*
+*.tgz
+*.log
+.DS_Store

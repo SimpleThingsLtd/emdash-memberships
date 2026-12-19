@@ -1,0 +1,50 @@
+---
+import EmCashSignInCheck from "./EmCashSignInCheck.astro";
+interface Props { returnPath: string; message?: string; }
+const { returnPath, message = "Verify your email before buying a membership. Use your existing membership email if you have one." } = Astro.props;
+---
+
+<form data-em-cash-purchase-verification data-return-path={returnPath} hidden>
+	<p>{message}</p>
+	<label>
+		Email address
+		<input type="email" name="email" autocomplete="email" required maxlength="254" />
+	</label>
+	<EmCashSignInCheck />
+	<button type="submit" class="em-cash-button em-cash-button--primary">Send verification link</button>
+	<p data-em-cash-verification-status role="status"></p>
+</form>
+
+<script is:inline>
+	document.querySelectorAll("[data-em-cash-purchase-verification]").forEach((form) => {
+		if (form.hasAttribute("data-em-cash-bound")) return;
+		form.setAttribute("data-em-cash-bound", "");
+		form.addEventListener("submit", async (event) => {
+			event.preventDefault();
+			const button = form.querySelector("button");
+			const status = form.querySelector("[data-em-cash-verification-status]");
+			button.disabled = true;
+			status.textContent = "Requesting your verification link…";
+			try {
+				const fields = new FormData(form);
+				const response = await fetch("/_emdash/api/plugins/em-cash/signin", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({
+						action: "request-purchase",
+						email: fields.get("email"),
+						website: fields.get("website") || undefined,
+						humanToken: fields.get("cf-turnstile-response") || undefined,
+						returnPath: form.getAttribute("data-return-path"),
+					}),
+				});
+				const payload = await response.json();
+				const data = payload?.data;
+				if (!response.ok || !data?.ok) throw new Error(data?.message ?? payload?.error?.message ?? "Email verification is unavailable. Please try again.");
+				status.textContent = data.message;
+			} catch (error) {
+				status.textContent = error instanceof Error ? error.message : "Email verification is unavailable. Please try again.";
+			} finally { button.disabled = false; }
+		});
+	});
+</script>

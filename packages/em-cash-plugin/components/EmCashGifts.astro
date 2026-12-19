@@ -1,0 +1,206 @@
+---
+import EmCashPurchaseVerification from "./EmCashPurchaseVerification.astro";
+interface Props { signInPath?: string }
+const { signInPath = "/account?purchase=1&from=%2Fmembership%2Fgifts" } = Astro.props;
+---
+<section class="em-cash-membership" data-em-cash-gifts>
+	<h2>Gift and founding memberships</h2>
+	<p>Buy access for someone else or claim a gift code using a verified email.</p>
+	<p><a href={signInPath}>Verify your email or sign in</a></p>
+	<form data-gift-buy>
+		<label>Membership <select name="offerId" required></select></label>
+		<label data-promotion hidden>Promotion code (optional) <input name="promotionCode" maxlength="48" autocomplete="off" /></label>
+		<label data-gift-only>
+			Recipient email (optional)
+			<input type="email" name="recipient" />
+			<small>Leave blank to receive a gift link you can share yourself.</small>
+		</label>
+		<label data-gift-only>Recipient name (optional) <input name="recipientName" maxlength="100" /></label>
+		<label data-gift-only>Personal message <textarea name="message" maxlength="500"></textarea></label>
+		<label data-gift-only>Delivery or activation date and time (optional) <input type="datetime-local" name="deliveryAt" /></label>
+		<button type="submit">Continue to payment</button>
+	</form>
+	<form data-gift-redeem>
+		<h3>Redeem a membership</h3>
+		<label>Gift code <input name="code" required autocomplete="off" maxlength="43" /></label>
+		<button type="submit">Redeem</button>
+	</form>
+	<EmCashPurchaseVerification returnPath="/membership/gifts" message="Verify your email to buy or redeem this membership." />
+	<p aria-live="polite" role="status" data-gift-status></p>
+</section>
+<script>
+	interface Draft {
+		offerId: string;
+		promotionCode: string;
+		recipient: string;
+		recipientName?: string;
+		message: string;
+		deliveryAt: string;
+	}
+	const codeKey = "emdash-gift-code";
+	const draftKey = "emdash-gift-draft";
+	function remember<T>(key: string, value: T) {
+		try { localStorage.setItem(key, JSON.stringify({ value, until: Date.now() + 20 * 60_000 })); }
+		catch { /* Storage is optional in private browsing. */ }
+	}
+	function recall<T>(key: string): T | null {
+		try {
+			const saved = JSON.parse(localStorage.getItem(key) ?? "null");
+			if (saved?.until > Date.now()) return saved.value ?? null;
+			localStorage.removeItem(key);
+		} catch { /* Ignore an inaccessible or invalid saved draft. */ }
+		return null;
+	}
+	function clear(key: string) {
+		try { localStorage.removeItem(key); } catch { /* Storage is optional. */ }
+	}
+	async function purchaseAttempt(payload: unknown) {
+		const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(payload)));
+		const fingerprint = Array.from(new Uint8Array(digest)).map(byte => byte.toString(16).padStart(2, "0")).join("");
+		const id = crypto.randomUUID();
+		try {
+			const key = "emdash-gift-attempt";
+			const previous = JSON.parse(sessionStorage.getItem(key) ?? "null");
+			if (previous?.fingerprint === fingerprint && previous.until > Date.now()) return previous.id;
+			sessionStorage.setItem(key, JSON.stringify({ fingerprint, id, until: Date.now() + 60 * 60_000 }));
+		} catch { /* A new purchase still works with storage disabled. */ }
+		return id;
+	}
+	async function call(body: unknown) {
+		const response = await fetch("/_emdash/api/plugins/em-cash/gifts", {
+			method: "POST", headers: { "Content-Type": "application/json", "X-EmDash-Request": "1" }, body: JSON.stringify(body),
+		});
+		const result = await response.json();
+		if (!response.ok || !result.data) {
+			if (result.error?.code === "GIFT_OFFER_CHANGED") {
+				try { sessionStorage.removeItem("emdash-gift-attempt"); } catch { /* Storage is optional. */ }
+			}
+			throw new Error(result.error?.message ?? "Membership request could not be completed.");
+		}
+		return result.data;
+	}
+	for (const root of document.querySelectorAll<HTMLElement>("[data-em-cash-gifts]")) {
+		const buy = root.querySelector<HTMLFormElement>("[data-gift-buy]")!;
+		const redeem = root.querySelector<HTMLFormElement>("[data-gift-redeem]")!;
+		const verify = root.querySelector<HTMLFormElement>("[data-em-cash-purchase-verification]")!;
+		const status = root.querySelector<HTMLElement>("[data-gift-status]")!;
+		const select = buy.elements.namedItem("offerId") as HTMLSelectElement;
+		const code = redeem.elements.namedItem("code") as HTMLInputElement;
+		const params = new URLSearchParams(location.search);
+		const queryCode = params.get("code");
+		if (queryCode && /^[A-Za-z0-9_-]{43}$/.test(queryCode)) {
+			remember(codeKey, queryCode);
+			history.replaceState(null, "", location.pathname);
+		}
+		code.value = queryCode ?? recall<string>(codeKey) ?? "";
+		if (params.get("payment") === "received") {
+			status.textContent = "Payment received. We will email your receipt once confirmed.";
+			clear(draftKey);
+			try { sessionStorage.removeItem("emdash-gift-attempt"); } catch { /* Storage is optional. */ }
+		}
+		function showVerification(message: string) {
+			verify.hidden = false;
+			status.textContent = message;
+			verify.querySelector<HTMLInputElement>("input[type=email]")?.focus();
+		}
+		async function initialise() {
+			try {
+				const data = await call({ action: "list" });
+				buy.hidden = data.offers.length === 0;
+				for (const offer of data.offers) {
+					const price = new Intl.NumberFormat(undefined, { style: "currency", currency: data.currency }).format(offer.price);
+					const duration = offer.kind === "founding" ? "early access until paid launch" : `${offer.durationDays} days`;
+					const option = new Option(`${offer.name} — ${price}, ${duration}`, offer.id);
+					const availability = offer.availability;
+					if (availability?.ended) option.text += " · offer ended";
+					else {
+						if (availability?.remaining != null) option.text += ` · ${availability.remaining} places available`;
+						if (availability?.endsAt) option.text += ` · ends ${new Date(availability.endsAt).toLocaleString()}`;
+					}
+					option.dataset.codes = String(offer.promotionCodes === true);
+					option.dataset.kind = offer.kind;
+					select.add(option);
+				}
+				const draft = recall<Draft>(draftKey);
+				if (draft && Array.from(select.options).some(option => option.value === draft.offerId)) {
+					select.value = draft.offerId;
+					for (const key of ["recipient", "recipientName", "message", "deliveryAt", "promotionCode"] as const) {
+						const field = buy.elements.namedItem(key) as HTMLInputElement | HTMLTextAreaElement;
+						field.value = draft[key] ?? "";
+					}
+					status.textContent = "Your gift details are ready. Continue to payment when you have verified your email.";
+				} else if (draft) clear(draftKey);
+				const update = () => {
+					const founding = select.selectedOptions[0]?.dataset.kind === "founding";
+					buy.querySelector<HTMLElement>("[data-promotion]")!.hidden = select.selectedOptions[0]?.dataset.codes !== "true";
+					root.querySelectorAll<HTMLElement>("[data-gift-only]").forEach(label => { label.hidden = founding; });
+				};
+				select.addEventListener("change", update);
+				update();
+			} catch {
+				buy.hidden = true;
+				status.textContent = "Membership offers are unavailable at present.";
+			}
+		}
+		void initialise();
+		buy.addEventListener("submit", async event => {
+			event.preventDefault();
+			const button = buy.querySelector("button")!;
+			button.disabled = true;
+			try {
+				const form = new FormData(buy);
+				const founding = select.selectedOptions[0]?.dataset.kind === "founding";
+				const draft: Draft = {
+					offerId: String(form.get("offerId") ?? ""),
+					promotionCode: select.selectedOptions[0]?.dataset.codes === "true" ? String(form.get("promotionCode") ?? "").trim() : "",
+					recipient: founding ? "" : String(form.get("recipient") ?? ""),
+					recipientName: founding ? "" : String(form.get("recipientName") ?? "").trim(),
+					message: founding ? "" : String(form.get("message") ?? ""),
+					deliveryAt: founding ? "" : String(form.get("deliveryAt") ?? ""),
+				};
+				const payload = { action: "buy", offerId: draft.offerId, recipient: draft.recipient, message: draft.message,
+					...(draft.recipient.trim() && draft.recipientName ? { recipientName: draft.recipientName } : {}),
+					...(draft.promotionCode ? { promotionCode: draft.promotionCode } : {}),
+					...(draft.deliveryAt ? { deliveryAt: new Date(draft.deliveryAt).toISOString() } : {}) };
+				const data = await call({ ...payload, attemptId: await purchaseAttempt(payload) });
+				if (data.verificationRequired) {
+					remember(draftKey, draft);
+					showVerification("Verify your email, then return here to continue with your gift details.");
+					button.disabled = false;
+					return;
+				}
+				clear(draftKey);
+				location.assign(data.checkoutUrl);
+			} catch (error) {
+				status.textContent = (error as Error).message;
+				button.disabled = false;
+			}
+		});
+		redeem.addEventListener("submit", async event => {
+			event.preventDefault();
+			const button = redeem.querySelector("button")!;
+			button.disabled = true;
+			try {
+				if (/^[A-Za-z0-9_-]{43}$/.test(code.value)) remember(codeKey, code.value);
+				const data = await call({ action: "redeem", code: code.value });
+				if (data.verificationRequired) {
+					showVerification("Verify the email you will use for this membership, then return here to redeem the code.");
+					return;
+				}
+				if (data.redeemed) {
+					clear(codeKey);
+					code.value = "";
+					status.textContent = "Your membership has been redeemed. Visit your account to see access details.";
+				}
+			} catch (error) { status.textContent = (error as Error).message; }
+			finally { button.disabled = false; }
+		});
+	}
+</script>
+<style>
+	form { display: grid; gap: .75rem; margin-block: 1.5rem; }
+	form[hidden], label[hidden] { display: none; }
+	label { display: grid; gap: .3rem; }
+	input, textarea, select { padding: .6rem; font: inherit; }
+	button { width: fit-content; padding: .6rem 1rem; font: inherit; }
+</style>

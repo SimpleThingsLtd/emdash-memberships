@@ -1,0 +1,26 @@
+{
+  "$schema": "./node_modules/@emdash-cms/plugin-cli/schemas/emdash-plugin.schema.json",
+  "slug": "emdash-memberships",
+  "publisher": "did:plc:nbwbibzq4yzfm5bgui2hlics",
+  "license": "MIT",
+  "author": { "name": "Simple Things Ltd" },
+  "security": { "email": "security@emdashmemberships.com" },
+  "name": "EmDash Memberships",
+  "description": "Setup guide for Stripe memberships and paywalls. The paywall itself installs from npm and is not part of this plugin.",
+  "keywords": ["membership", "paywall", "stripe", "subscriptions"],
+  "capabilities": [],
+  "allowedHosts": [],
+  "admin": {
+    "pages": [{ "path": "/setup", "label": "Memberships setup", "icon": "lock" }]
+  },
+  "sections": {
+    "installation": { "file": "./docs/installation.md" },
+    "faq": { "file": "./docs/faq.md" }
+  },
+  "release": {
+    "requires": { "env:emdash": ">=1.4.0" },
+    "artifacts": {
+      "icon": { "file": "./icon.png" }
+    }
+  }
+}

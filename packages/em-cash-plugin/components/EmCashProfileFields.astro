@@ -1,0 +1,22 @@
+---
+import type { memberProfile } from "../dist/site.js";
+interface Props {
+	profile: Awaited<ReturnType<typeof memberProfile>>;
+	signup?: boolean;
+}
+const { profile, signup = false } = Astro.props;
+const questions = profile.questions.filter((q) => !signup || q.atSignup);
+---
+{questions.map((q) => {
+	const value = profile.answers[q.key];
+	const name = "profile_" + q.key;
+	return <label>{q.label}
+		{q.type === "textarea" ? <textarea name={name} required={q.required} maxlength={1500}>{typeof value === "string" ? value : ""}</textarea>
+		: q.type === "checkbox" ? <select name={name} required={q.required}>
+			<option value="">Choose an answer</option><option value="true" selected={value === true}>Yes</option><option value="false" selected={value === false}>No</option>
+		</select> : q.type === "select" || q.type === "multiselect" ? <select name={name} multiple={q.type === "multiselect"} required={q.required}>
+			{q.type === "select" && <option value="">Choose an answer</option>}
+			{q.options.map((o) => <option value={o} selected={Array.isArray(value) ? value.includes(o) : value === o}>{o}</option>)}
+		</select> : <input name={name} type={q.type === "url" ? "url" : "text"} required={q.required} maxlength={300} value={typeof value === "string" ? value : ""} />}
+	</label>;
+})}

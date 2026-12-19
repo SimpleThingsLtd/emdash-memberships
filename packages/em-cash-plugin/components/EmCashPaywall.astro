@@ -1,0 +1,271 @@
+---
+import {
+	buildCheckoutRequest,
+	buildPaywallCopy,
+	formatMoney,
+	type MembershipPlan,
+	type PaywallDetails,
+} from "../dist/site.js";
+import EmCashSubscribe from "./EmCashSubscribe.astro";
+import EmCashPurchaseVerification from "./EmCashPurchaseVerification.astro";
+
+/**
+ * The offer shown under a gated entry's preview: a one-off purchase (card,
+ * and x402 when enabled) or the entry's membership buttons. The browser
+ * sends only the entry's locator and, for a membership, the interval. The
+ * server takes the price from the rule.
+ *
+ * Unstyled apart from stable `em-cash-paywall*` class names. Import
+ * `@simplethingsltd/emdash-memberships/styles.css` for the default look.
+ */
+interface CheckoutLocator {
+	/** The entry's collection slug, as passed to `resolveEntryAccess`. */
+	collection: string;
+	/** The entry's database ID (`entry.data.id`). */
+	entryId: string;
+	slug: string;
+}
+
+interface Props {
+	locator: CheckoutLocator;
+	/** `gate.paywall` from `resolveEntryAccess` or `resolveProtectedPostRequest`. */
+	paywall: Omit<PaywallDetails, "plans"> & {
+		/** Every membership plan on the entry's scope. Optional for older plugin builds. */
+		plans?: MembershipPlan[];
+	};
+	/** "cancelled" shows a note that Stripe checkout was cancelled. */
+	checkoutState?: string | null;
+	/** The site's sign-in page (EM_CASH_SIGNIN_PATH). Default "/account". */
+	signInPath?: string;
+	checkoutFormPath?: string;
+	/** Label above the heading. Pass "" to hide it. Default "Protected by EmDash Memberships". */
+	eyebrow?: string;
+}
+
+const { locator, paywall, checkoutState = null, signInPath = "/account", checkoutFormPath = "/membership/checkout", eyebrow } = Astro.props;
+
+const paywallId = `em-cash-paywall-${paywall.contentId.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "")}`;
+const checkoutPayload = JSON.stringify(buildCheckoutRequest(locator));
+const priceLabel = formatMoney(paywall.priceUsd, paywall.currency);
+const oneTime = paywall.oneTimeOffer;
+const availability = oneTime?.availability;
+const isMembership = paywall.model === "subscription";
+const offerX402 = !isMembership && paywall.x402Enabled;
+// When several plans open this entry (levels), each is offered by its rule
+// ID and Stripe returns the reader here. One plan keeps the entry's own
+// checkout, as before.
+const plans = isMembership ? (paywall.plans ?? []) : [];
+const offersPlans = plans.length > 1 || (plans.length === 1 && paywall.offers.length === 0);
+const membershipOffers = paywall.offers.map((offer) => ({
+	interval: offer.interval,
+	availability: plans[0]?.offers.find(item => item.interval === offer.interval)?.availability,
+	label: `Subscribe for ${formatMoney(offer.priceUsd, paywall.currency)} a ${offer.interval}`,
+}));
+const copy = buildPaywallCopy({
+	model: paywall.model,
+	priceLabel,
+	previewWords: paywall.previewWords,
+	teaserBlocks: paywall.lockedView?.kind === "teaser" ? paywall.lockedView.blocks : undefined,
+	stripeEnabled: paywall.stripeEnabled,
+	x402Enabled: offerX402,
+	offersPlans,
+	trialDays: paywall.trialDays,
+	dripDays: paywall.dripDays,
+	eyebrow,
+});
+// Someone who already bought this signs in to read it. They come back to this page.
+const signInHref = `${signInPath}?from=${encodeURIComponent(Astro.url.pathname)}`;
+const membershipHref = `/membership?from=${encodeURIComponent(Astro.url.pathname)}`;
+// The entry is the page this paywall is on.
+const x402ProbeCommand = `curl -i -H 'Accept: application/json' '${new URL(Astro.url.pathname, Astro.url.origin)}'`;
+---
+
+{paywall.requirement ? (
+	<aside class="em-cash-paywall">
+		<h2 class="em-cash-paywall__title">{paywall.requirement.kind === "signed_in" ? "Sign in to keep reading" : "Membership access required"}</h2>
+		<p class="em-cash-paywall__summary">
+			{paywall.requirement.kind === "signed_in" ? "A free verified account opens this article."
+				: paywall.refusalReason === "drip" ? `This article opens after ${paywall.dripDays} days with “${paywall.requirement.name}” access.`
+				: `This article requires “${paywall.requirement.name}” access.`}
+		</p>
+		<p class="em-cash-paywall__signin">
+			{paywall.refusalReason === "sign_in_required" && <a href={signInHref}>Sign in or create a free account</a>}
+			{paywall.requirement.kind === "capability" && <a href={membershipHref}>View memberships</a>}
+		</p>
+	</aside>
+) : <aside
+	id={paywallId}
+	class="em-cash-paywall"
+	data-checkout-payload={checkoutPayload}
+>
+	{copy.eyebrow && <div class="em-cash-paywall__eyebrow">{copy.eyebrow}</div>}
+	<h2 class="em-cash-paywall__title">{copy.title}</h2>
+	<p class="em-cash-paywall__summary">{copy.summary}</p>
+
+	{
+		checkoutState === "cancelled" && (
+			<p class="em-cash-paywall__notice">
+				Stripe checkout was cancelled. Your preview is still here when you are
+				ready.
+			</p>
+		)
+	}
+
+	{availability && <p class="em-cash-paywall__meta">{availability.ended ? "This card offer has ended." : <>
+		{availability.remaining != null && `${availability.remaining} places available. `}
+		{availability.endsAt && <>Checkout closes <time datetime={availability.endsAt}>{new Date(availability.endsAt).toUTCString()}</time>.</>}
+	</>}</p>}
+	<form method="post" action={checkoutFormPath} class="em-cash-paywall__actions">
+		{(oneTime?.promotionCodes || (!offersPlans && plans[0]?.promotionCodes)) && <label>Promotion code (optional) <input name="promotionCode" maxlength="48" autocomplete="off" /></label>}
+		{
+			offerX402 && (
+				<button
+					type="button"
+					class="em-cash-paywall__button em-cash-paywall__button--secondary em-cash-button em-cash-button--secondary"
+					data-em-cash-crypto
+					aria-expanded="false"
+				>
+					Pay with crypto
+				</button>
+			)
+		}
+
+		{
+			paywall.stripeEnabled && !isMembership && (
+				<button
+					type="submit" name="checkout" value={checkoutPayload}
+					class="em-cash-paywall__button em-cash-paywall__button--primary em-cash-button em-cash-button--primary"
+					data-em-cash-card
+				>
+					Pay by card
+				</button>
+			)
+		}
+
+		{
+			paywall.stripeEnabled &&
+				isMembership &&
+				!offersPlans &&
+				membershipOffers.map((offer, index) => (
+					<button
+						type="submit" name="checkout" value={JSON.stringify(buildCheckoutRequest({ ...locator, interval: offer.interval }))}
+						class:list={[
+							"em-cash-paywall__button",
+							"em-cash-button",
+							index === 0
+								? "em-cash-paywall__button--primary em-cash-button--primary"
+								: "em-cash-paywall__button--secondary em-cash-button--secondary",
+						]}
+						data-em-cash-card
+						data-em-cash-interval={offer.interval}
+					>
+						{offer.label}
+						{offer.availability?.ended ? " · offer ended" : offer.availability?.remaining != null ? ` · ${offer.availability.remaining} places available` : ""}
+					</button>
+				))
+		}
+	</form>
+
+	{
+		offersPlans && (
+			<EmCashSubscribe
+				plans={plans}
+				origin={locator}
+				returnPath={Astro.url.pathname}
+				stripeEnabled={paywall.stripeEnabled}
+				showSignIn={false}
+				signInPath={signInPath}
+				checkoutFormPath={checkoutFormPath}
+			/>
+		)
+	}
+
+	{
+		!paywall.stripeEnabled && !offersPlans && (
+			<p class="em-cash-paywall__meta">
+				Card checkout is disabled until Stripe env vars are configured.
+			</p>
+		)
+	}
+
+	<p class="em-cash-paywall__status" data-em-cash-status></p>
+	{(isMembership || oneTime?.promotionCodes) && <EmCashPurchaseVerification returnPath={Astro.url.pathname} />}
+	<p data-em-cash-management hidden><a href={signInPath}>Manage your membership or recover access</a></p>
+
+	<p class="em-cash-paywall__signin">
+		Already bought this? <a href={signInHref}>Sign in</a>
+	</p>
+
+	{
+		offerX402 && (
+			<div class="em-cash-paywall__panel" data-em-cash-crypto-panel hidden>
+				<p class="em-cash-paywall__meta">
+					x402 is a programmatic payment flow. Probe this post first to receive
+					HTTP 402 plus a <code>PAYMENT-REQUIRED</code> header, then replay the
+					request with an x402-aware client or a <code>PAYMENT-SIGNATURE</code>
+					header.
+				</p>
+				<pre class="em-cash-paywall__code"><code>{x402ProbeCommand}</code></pre>
+			</div>
+		)
+	}
+</aside>}
+
+<script is:inline define:vars={{ paywallId }}>
+	const root = document.getElementById(paywallId);
+	if (root) {
+		const status = root.querySelector("[data-em-cash-status]");
+		const cryptoButton = root.querySelector("[data-em-cash-crypto]");
+		const cryptoPanel = root.querySelector("[data-em-cash-crypto-panel]");
+		const cardButtons = root.querySelectorAll("[data-em-cash-card]");
+		const checkoutPayload = root.getAttribute("data-checkout-payload");
+
+		if (cryptoButton && cryptoPanel) {
+			cryptoButton.addEventListener("click", () => {
+				const nextHidden = !cryptoPanel.hidden;
+				cryptoPanel.hidden = nextHidden;
+				cryptoButton.setAttribute("aria-expanded", String(!nextHidden));
+			});
+		}
+
+		if (checkoutPayload && status) {
+			cardButtons.forEach((cardButton) => cardButton.addEventListener("click", async (event) => {
+				event.preventDefault();
+				cardButton.disabled = true;
+				status.textContent = "Creating Stripe Checkout...";
+				try {
+					// A membership button names its billing interval. The server
+					// looks the price up from the rule; none is sent from here.
+					const interval = cardButton.getAttribute("data-em-cash-interval");
+					const body = JSON.stringify({ ...JSON.parse(checkoutPayload), ...(interval ? { interval } : {}),
+						promotionCode: cardButton.form?.elements.namedItem("promotionCode")?.value.trim() || undefined });
+					const response = await fetch("/_emdash/api/plugins/em-cash/checkout", {
+						method: "POST",
+						headers: {
+							"Content-Type": "application/json",
+						},
+						body,
+					});
+					const payload = await response.json();
+					const data = payload?.data;
+					if (data?.verificationRequired) {
+						root.querySelector("[data-em-cash-purchase-verification]").hidden = false;
+						status.textContent = data.error;
+						return;
+					}
+					if (data?.managementUrl) root.querySelector("[data-em-cash-management]").hidden = false;
+					if (!response.ok || !data?.enabled || !data?.redirectUrl) {
+						throw new Error(data?.error ?? payload?.error?.message ?? "Unable to start checkout");
+					}
+
+					window.location.href = data.redirectUrl;
+				} catch (error) {
+					status.textContent =
+						error instanceof Error ? error.message : "Unable to start Stripe checkout";
+				} finally {
+					cardButton.disabled = false;
+				}
+			}));
+		}
+	}
+</script>

@@ -1,0 +1,9 @@
+{
+	"name": "membership-upgrade-local",
+	"main": "@emdash-cms/cloudflare/worker",
+	"compatibility_date": "2026-04-06",
+	"compatibility_flags": ["nodejs_compat"],
+	"d1_databases": [{ "binding": "DB", "database_name": "fixture", "database_id": "00000000-0000-4000-8000-000000000001" }],
+	"kv_namespaces": [{ "binding": "SESSION", "id": "00000000000000000000000000000001" }],
+	"r2_buckets": [{ "binding": "MEDIA", "bucket_name": "fixture" }]
+}

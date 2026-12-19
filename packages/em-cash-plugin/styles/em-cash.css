@@ -1,0 +1,245 @@
+/*
+ * EmDash Memberships components: an optional default look.
+ *
+ *   import "@simplethingsltd/emdash-memberships/styles.css";
+ *
+ * Every value comes from a custom property with a fallback, so a theme
+ * restyles the components by setting the properties (on :root, or on any
+ * element around the components) to its own design tokens:
+ *
+ *   :root {
+ *     --em-cash-text: var(--color-text);
+ *     --em-cash-accent: var(--color-accent);
+ *   }
+ *
+ * Each rule is a single class (`em-cash-*`), so a theme's own class rule
+ * overrides it without !important, while bare element rules such as
+ * `h2 { margin: ... }` do not. Nothing here sets a property on :root, so the
+ * order of the imports does not matter.
+ *
+ * Properties:
+ *   --em-cash-text          main text, and the primary button's background
+ *   --em-cash-muted         secondary text (summaries, status lines)
+ *   --em-cash-accent        the paywall's "Protected by EmDash Memberships" label
+ *   --em-cash-surface       panel background
+ *   --em-cash-border        panel and secondary button border colour
+ *   --em-cash-radius        panel corner radius
+ *   --em-cash-radius-sm     corner radius of the notice and the code block
+ *   --em-cash-shadow        panel shadow
+ *   --em-cash-space         spacing unit; gaps and padding are multiples of it
+ *   --em-cash-font-size-sm  small print (sign-in line, code)
+ *   --em-cash-font-size-title       paywall heading
+ *   --em-cash-font-size-plan-title  plan heading
+ *   --em-cash-button-radius         button corner radius
+ *   --em-cash-button-bg             primary button background
+ *   --em-cash-button-text           primary button text
+ *   --em-cash-notice-bg     "checkout was cancelled" note background
+ *   --em-cash-code-bg       x402 probe command background
+ *   --em-cash-transition    button hover transition duration and easing
+ */
+
+.em-cash-paywall, .em-cash-subscribe, .em-cash-membership {
+	color: var(--em-cash-text, #1a1a1a);
+}
+
+/* Buttons, shared by all three components. */
+.em-cash-button {
+	border: 1px solid transparent;
+	border-radius: var(--em-cash-button-radius, 999px);
+	padding: calc(var(--em-cash-space, 1rem) * 0.8) calc(var(--em-cash-space, 1rem) * 1.2);
+	font: inherit;
+	font-weight: 600;
+	cursor: pointer;
+	transition:
+		transform var(--em-cash-transition, 120ms ease),
+		opacity var(--em-cash-transition, 120ms ease);
+}
+
+.em-cash-button:hover {
+	transform: translateY(-1px);
+}
+
+.em-cash-button:focus-visible {
+	outline: 2px solid var(--em-cash-accent, #0066cc);
+	outline-offset: 2px;
+}
+
+.em-cash-button--primary {
+	background: var(--em-cash-button-bg, var(--em-cash-text, #1a1a1a));
+	color: var(--em-cash-button-text, #ffffff);
+}
+
+.em-cash-button--secondary {
+	background: transparent;
+	color: var(--em-cash-text, #1a1a1a);
+	border-color: var(--em-cash-border, #e5e5e5);
+}
+
+/* EmCashPaywall */
+.em-cash-paywall {
+	margin-top: calc(var(--em-cash-space, 1rem) * 2.5);
+	padding: calc(var(--em-cash-space, 1rem) * 1.5);
+	border: 1px solid var(--em-cash-border, #e5e5e5);
+	border-radius: var(--em-cash-radius, 8px);
+	background: var(--em-cash-surface, #f7f7f7);
+	box-shadow: var(--em-cash-shadow, 0 1px 2px rgba(0, 0, 0, 0.05));
+}
+
+.em-cash-paywall__eyebrow {
+	margin-bottom: calc(var(--em-cash-space, 1rem) * 0.5);
+	font-size: 0.8125rem;
+	font-weight: 700;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--em-cash-accent, #0066cc);
+}
+
+.em-cash-paywall__title {
+	margin: 0 0 calc(var(--em-cash-space, 1rem) * 0.75);
+	font-size: var(--em-cash-font-size-title, 1.5rem);
+}
+
+.em-cash-paywall__summary,
+.em-cash-paywall__meta,
+.em-cash-paywall__notice,
+.em-cash-paywall__status {
+	margin: 0;
+	color: var(--em-cash-muted, #525252);
+}
+
+.em-cash-paywall__notice {
+	margin-top: calc(var(--em-cash-space, 1rem) * 0.75);
+	padding: calc(var(--em-cash-space, 1rem) * 0.75);
+	border-radius: var(--em-cash-radius-sm, 6px);
+	background: var(--em-cash-notice-bg, rgba(216, 147, 27, 0.12));
+	color: var(--em-cash-text, #1a1a1a);
+}
+
+.em-cash-paywall__actions, .em-cash-subscribe__actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: calc(var(--em-cash-space, 1rem) * 0.75);
+}
+
+.em-cash-paywall__actions {
+	margin: calc(var(--em-cash-space, 1rem) * 1.25) 0 calc(var(--em-cash-space, 1rem) * 0.75);
+}
+
+.em-cash-paywall__status {
+	margin-top: calc(var(--em-cash-space, 1rem) * 0.5);
+	min-height: 1.5rem;
+}
+
+.em-cash-paywall__signin {
+	margin: calc(var(--em-cash-space, 1rem) * 0.5) 0 0;
+	font-size: var(--em-cash-font-size-sm, 0.875rem);
+	color: var(--em-cash-muted, #525252);
+}
+
+.em-cash-paywall__panel {
+	margin-top: var(--em-cash-space, 1rem);
+	padding-top: var(--em-cash-space, 1rem);
+	border-top: 1px solid var(--em-cash-border, #e5e5e5);
+}
+
+.em-cash-paywall__code {
+	margin: calc(var(--em-cash-space, 1rem) * 0.75) 0 0;
+	padding: calc(var(--em-cash-space, 1rem) * 0.75);
+	border-radius: var(--em-cash-radius-sm, 6px);
+	overflow-x: auto;
+	background: var(--em-cash-code-bg, rgba(12, 24, 51, 0.08));
+	font-size: var(--em-cash-font-size-sm, 0.875rem);
+}
+
+/* EmCashSubscribe */
+.em-cash-subscribe {
+	display: grid;
+	gap: calc(var(--em-cash-space, 1rem) * 1.25);
+	margin-top: calc(var(--em-cash-space, 1rem) * 1.5);
+}
+
+.em-cash-subscribe__plan {
+	padding: calc(var(--em-cash-space, 1rem) * 1.5);
+	border: 1px solid var(--em-cash-border, #e5e5e5);
+	border-radius: var(--em-cash-radius, 8px);
+	background: var(--em-cash-surface, #f7f7f7);
+	box-shadow: var(--em-cash-shadow, 0 1px 2px rgba(0, 0, 0, 0.05));
+}
+
+.em-cash-subscribe__title {
+	margin: 0 0 calc(var(--em-cash-space, 1rem) * 0.5);
+	font-size: var(--em-cash-font-size-plan-title, 1.25rem);
+}
+
+.em-cash-subscribe__description {
+	margin: 0 0 calc(var(--em-cash-space, 1rem) * 0.5);
+}
+
+.em-cash-subscribe__meta, .em-cash-subscribe__status, .em-cash-subscribe__signin {
+	margin: 0;
+	color: var(--em-cash-muted, #525252);
+}
+
+.em-cash-subscribe__status {
+	min-height: 1.5rem;
+}
+
+.em-cash-subscribe__signin {
+	font-size: var(--em-cash-font-size-sm, 0.875rem);
+}
+
+.em-cash-subscribe__actions {
+	margin-top: var(--em-cash-space, 1rem);
+}
+
+/* EmCashMembership */
+.em-cash-membership {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: calc(var(--em-cash-space, 1rem) * 0.75);
+	margin-top: calc(var(--em-cash-space, 1rem) * 2.5);
+	padding: var(--em-cash-space, 1rem) calc(var(--em-cash-space, 1rem) * 1.25);
+	border: 1px solid var(--em-cash-border, #e5e5e5);
+	border-radius: var(--em-cash-radius, 8px);
+	background: var(--em-cash-surface, #f7f7f7);
+}
+
+.em-cash-membership__text, .em-cash-membership__status {
+	margin: 0;
+	color: var(--em-cash-muted, #525252);
+}
+
+.em-cash-membership__status {
+	flex-basis: 100%;
+	min-height: 1.5rem;
+}
+
+.em-cash-membership__button {
+	padding: calc(var(--em-cash-space, 1rem) * 0.6) var(--em-cash-space, 1rem);
+}
+
+@media (max-width: 720px) {
+	.em-cash-paywall {
+		padding: calc(var(--em-cash-space, 1rem) * 1.25);
+	}
+
+	.em-cash-paywall__actions, .em-cash-subscribe__actions {
+		flex-direction: column;
+	}
+
+	.em-cash-paywall__actions .em-cash-button,
+	.em-cash-subscribe__actions .em-cash-button {
+		width: 100%;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.em-cash-button {
+		transition: none;
+	}
+
+	.em-cash-button:hover {
+		transform: none;
+	}
+}
