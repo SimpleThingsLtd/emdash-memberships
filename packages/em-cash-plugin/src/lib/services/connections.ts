@@ -214,7 +214,7 @@ async function describeSignedDelivery(stripe: Stripe, delivery: SignedDelivery |
 	}
 }
 
-function runtimePlatform(): "worker" | "node" {
+export function runtimePlatform(): "worker" | "node" {
 	return globalThis.navigator?.userAgent === "Cloudflare-Workers" ? "worker" : "node";
 }
 

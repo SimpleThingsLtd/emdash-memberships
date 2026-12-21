@@ -46,6 +46,24 @@ async function preferenceRequest(f: ReturnType<typeof fixture>, subjects: Sessio
 }
 
 describe("membership email controls", () => {
+	it("reads the current Stripe connection once per due batch and never on an empty poll", async () => {
+		const f = fixture();
+		const config = vi.fn(async () => f.config);
+		await runLifecycleDeliveries({ ...f, config });
+		expect(config).not.toHaveBeenCalled();
+		// Simulate a request that ended before either deferred delivery ran.
+		const interrupted = { ...f, runtime: { ...f.runtime, defer: vi.fn() } };
+		await notice(interrupted);
+		await notice(interrupted, "event-two");
+		expect(interrupted.runtime.defer).toHaveBeenCalledTimes(2);
+		expect(f.send).not.toHaveBeenCalled();
+		await runLifecycleDeliveries({ ...f, config });
+		expect(config).toHaveBeenCalledTimes(1);
+		expect(f.send).toHaveBeenCalledTimes(2);
+		await runLifecycleDeliveries({ ...f, config });
+		expect(config).toHaveBeenCalledTimes(1);
+	});
+
 	it("requires an administrator and binds test sends to the caller, including a rendered plain-text preview", async () => {
 		const f = fixture();
 		const ctx = {

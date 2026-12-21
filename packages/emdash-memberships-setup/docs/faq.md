@@ -1,27 +1,27 @@
-## Does this plugin charge a fee?
+## Does Memberships take a cut?
 
-No. The publisher keeps the Stripe revenue. There is no application fee.
+No. You pay Stripe’s processing fees, hosting and email costs.
 
-## What does the free package include?
+## What can I offer?
 
-Native Memberships 0.6.1 includes Stripe subscriptions, per-article sales, metered reads, verified free reader accounts, owner grants and a Restrict Content Pro importer. A publisher can offer first-time subscription trials, take Stripe promotion codes and sell team memberships by the seat. A gift recipient verifies their email to redeem the offer. x402 is available for individual articles when the publisher enables it.
+Use Memberships 0.6.2 for recurring plans, one-off purchases, free accounts, metered reading and teams. You can offer trials, promotion codes and gifts, grant access yourself and import members from Restrict Content Pro. You can also enable x402 payments for individual articles.
 
-## Can I see which article brought in a subscriber?
+## What can a free member see?
 
-Open **Memberships → Business → Signups by article**, or open the membership panel on a published entry. A free signup counts when the reader confirms their email. A paid signup counts on their first positive subscription payment. A free trial followed by two paid invoices gives the article one paid signup. Readers whose source is unknown appear under **Unattributed**.
+[Open the sample course as Bea](https://sandbox.emdashmemberships.com/?as=bea). Her free account opens the first two lessons. Switch to Kit to try the course, or Maya to see the printmaker’s notes. Ellis cancelled Studio and still has the workshop they bought separately.
 
-## What does a free reader account open?
+## Which article brought in a subscriber?
 
-It lets the reader sign in by email. A paid article still requires an entitlement, such as a purchase or a publisher's grant.
+Open **Memberships → Business → Signups by article** or the membership panel on a published entry. Free signups count when the reader confirms their email. A paid signup counts on the first positive subscription payment. A trial followed by two paid invoices gives the article one paid signup. Unknown sources appear under **Unattributed**.
 
-## What does assisted setup cost?
+## Where can I see the code?
 
-Assisted launch is US$249. A Restrict Content Pro rehearsal is US$750, and the live cutover is quoted after that rehearsal.
+[Memberships 0.6.2 source and tests](https://github.com/SimpleThingsLtd/emdash-memberships/tree/memberships-v0.6.2) · [Report a bug](https://github.com/SimpleThingsLtd/emdash-memberships/issues)
 
-## How do I get help?
+## Can you help me set up or move a site?
 
-Email support@emdashmemberships.com, for setup questions and for paid launch or migration work. Report security problems to security@emdashmemberships.com only.
+Email support@emdashmemberships.com. Assisted launch costs US$249. A Restrict Content Pro rehearsal costs US$750. We quote the live move separately. Send security reports privately to security@emdashmemberships.com.
 
 ## Can I change the reader cookie or sign-in limits?
 
-Pass `readerSignIn` to `emCashPlugin()`. For example, `{ cookieName: "publication_member", linkTtlMinutes: 10, sessionTtlDays: 30 }` sets the cookie name and lifetimes for new links and sessions. `maxLinksPerEmailPerHour` and `maxLinksPerIpPerHour` set the request limits. Changing the cookie name asks existing readers to sign in again.
+Pass `readerSignIn` to `emCashPlugin()`. Set `cookieName`, `linkTtlMinutes` and `sessionTtlDays` for new links and sessions. Set `maxLinksPerEmailPerHour` and `maxLinksPerIpPerHour` to limit requests. Changing the cookie name asks existing readers to sign in again.

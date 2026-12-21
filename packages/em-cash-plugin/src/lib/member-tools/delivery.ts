@@ -26,8 +26,10 @@ export async function deliverySignature(secret: string, timestamp: string, id: s
 
 export async function deliverMemberEvents(store: StorageCollection<StoredEvent>, kv: KVAccess,
 	now = new Date(), send: typeof fetch = fetch) {
-	const config = webhookDestination(), settings = await webhookSettings(kv);
-	if (!config || !settings.enabled) return { attempted: 0 };
+	const config = webhookDestination();
+	if (!config) return { attempted: 0 };
+	const settings = await webhookSettings(kv);
+	if (!settings.enabled) return { attempted: 0 };
 	const destination = await sha256Hex(config.url);
 	return drain(store, now, send, eventEnvelope, async row =>
 		row.destination === destination && (!settings.types.length || settings.types.includes(row.type)) ? config : null);

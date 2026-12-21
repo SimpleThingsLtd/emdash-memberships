@@ -14,21 +14,36 @@ Read the dated release posts for changes, supported hosts and upgrade instructio
 Works with `emdash` 1.4 to 1.8, `astro` 6 or 7 and React 18 or 19. Astro 7 needs
 Node.js 22.23.4 or newer.
 
-Memberships 0.6.1 supports the search tables in EmDash 1.8.0 through
+Memberships 0.6.2 supports the search tables in EmDash 1.8.0 through
 migration 102. Test the upgrade on a backup. After rebuilding search, check
 that a public title finds the right article and a phrase from the paid body
 returns nothing in either results or suggestions. [Protected search](#keep-gated-bodies-out-of-search)
 
-On EmDash 1.4, update to 0.6.1 to list and serve private downloads. Existing
+On EmDash 1.4, update to 0.6.2 to list and serve private downloads. Existing
 file definitions and per-member allowances carry over without a migration.
 
 New Workers site? [Prepare D1 before the first sign-in](https://emdashmemberships.com/changelog#first-sign-in).
 Only use the SQL for your exact versions on a new installation. Skip this step
 if people have already joined, paid or signed in.
 
-The hourly maintenance run can exceed the 50-call D1 Free limit on EmDash
-1.8.0 with audit logging. Test a restart and the top of the hour with the
-other plugins and backups you plan to use before enabling the timer.
+On Cloudflare Workers, keep the EmDash timer running every minute. With the
+standard schedules, Memberships leaves the first minute of each hour for
+EmDash housekeeping. Member updates resume at one minute past the hour.
+Billing recovery runs at one minute past, gifts at two, queued email at
+three and Mailchimp at four, where enabled. A missed check can still run
+at five minutes past. Custom schedules and Node keep their own timings.
+
+Workers check up to two queued membership emails each pass, or one when
+the host has already done more work. This applies on paid Workers too.
+Allow for 12 to 24 attempts an hour on the normal timer, including retries.
+Node still checks up to ten per pass. Immediate mail, such as a sign-in
+link, does not wait for this queue.
+
+Test a restart and your busiest hour on a private copy. Check that EmDash
+reads the backup settings and updates its scheduler heartbeat. If your
+timer only runs on the hour, deliveries can take hours. Restore the
+minute timer before accepting orders. A busy queue or another plugin can
+still take a Worker past the account's limit.
 
 To see which articles brought in readers, open **Memberships → Business → Signups by article**. It counts confirmed free signups and first paid
 subscriptions separately. [Membership reporting](#membership-reporting)
@@ -57,9 +72,9 @@ test payment.
 ### 1. Install `@simplethingsltd/emdash-memberships`
 
 ```bash
-pnpm add --save-exact @simplethingsltd/emdash-memberships@0.6.1
+pnpm add @simplethingsltd/emdash-memberships
 # or with npm:
-npm install --save-exact @simplethingsltd/emdash-memberships@0.6.1
+npm install @simplethingsltd/emdash-memberships
 ```
 
 `emdash`, `astro` and `react` are peer dependencies: the site's own copies

@@ -479,12 +479,16 @@ export async function processBillingChange(input: RetentionRuntime, id: string):
 	return done.applied ? change : (await changes.get(id))!;
 }
 
-export async function recoverBillingChanges(input: RetentionRuntime) {
+export async function recoverBillingChanges(input: Omit<RetentionRuntime, "config"> & {
+	config: EmCashConfig | (() => Promise<EmCashConfig>);
+}) {
 	const page = await input.repositories.retentionChanges.query({
 		where: { state: { in: ["queued", "working"] }, dueAt: { lte: (input.now ?? new Date()).toISOString() } }, orderBy: { dueAt: "asc" }, limit: 8,
 	});
+	if (!page.items.length) return;
+	const runtime = { ...input, config: typeof input.config === "function" ? await input.config() : input.config };
 	for (const { id } of page.items) {
-		try { await processBillingChange(input, id); } catch { /* The same recorded command remains available to the next tick. */ }
+		try { await processBillingChange(runtime, id); } catch { /* The same recorded command remains available to the next tick. */ }
 	}
 }
 

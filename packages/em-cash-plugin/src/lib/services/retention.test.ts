@@ -149,7 +149,11 @@ describe("reader membership changes", () => {
 		const result = await f.run("switch", { ruleId: "bronze", interval: "year" });
 		expect(result).toMatchObject({ change: { state: "queued" } });
 		const repaired = { ...f.runtime, now: new Date(+now + 6 * 60_000) };
-		await Promise.all([recoverBillingChanges(repaired), recoverBillingChanges(repaired)]);
+		const config = vi.fn(async () => f.runtime.config);
+		await recoverBillingChanges({ ...f.runtime, config });
+		expect(config).not.toHaveBeenCalled();
+		await Promise.all([recoverBillingChanges({ ...repaired, config }), recoverBillingChanges(repaired)]);
+		expect(config).toHaveBeenCalledTimes(1);
 		expect(f.change).toHaveBeenCalledTimes(1);
 		expect(await f.repositories.subscriptions.get(subscription.id)).toMatchObject({ interval: "year", priceUsd: 100 });
 		const submitted = (await f.repositories.retentionChanges.query()).items[0]!.data;

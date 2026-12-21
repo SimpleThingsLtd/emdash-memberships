@@ -1,7 +1,7 @@
-Install Memberships 0.6.1 on EmDash 1.8.0. Use Node.js 22.16+ for Astro 6 or 22.23.4+ for Astro 7. This directory guide requests no permissions. The npm package handles payments and access.
+Install Memberships 0.6.2 on EmDash 1.8.0. Use Node.js 22.16+ for Astro 6 or 22.23.4+ for Astro 7. This guide needs no permissions. The npm package handles payments and access.
 
 ```bash
-pnpm add --save-exact @simplethingsltd/emdash-memberships@0.6.1
+pnpm add --save-exact @simplethingsltd/emdash-memberships@0.6.2
 ```
 
 1. Register `emCashPlugin()` in the `plugins` array passed to `emdash()` in `astro.config.mjs`. Set `PUBLIC_SITE_URL` to your public origin. Configure a verified email sender. Local `astro dev` prints sign-in links in the terminal.
@@ -13,4 +13,4 @@ pnpm add --save-exact @simplethingsltd/emdash-memberships@0.6.1
 
 For Turnstile, set both keys for the reader hostname. The challenge requires JavaScript. [Setup instructions](https://emdashmemberships.com/start.md)
 
-Applied the search patch to 0.6.0? [Read the upgrade notes before you switch](https://emdashmemberships.com/changelog/0.6.1).
+On Workers, run the timer every minute. [Test a busy hour](https://emdashmemberships.com/changelog/0.6.2). An EmDash backup can exceed 50 D1 calls. Check the archive.

@@ -8,19 +8,19 @@ The [native plugin](packages/em-cash-plugin/README.md) runs on your EmDash site.
 
 ## Install on your site
 
-We tested [Memberships 0.6.1](https://www.npmjs.com/package/@simplethingsltd/emdash-memberships/v/0.6.1) on EmDash 1.8.0. Use server rendering, a verified sender for sign-in links and a Stripe sandbox for your first test.
+We tested [Memberships 0.6.2](https://www.npmjs.com/package/@simplethingsltd/emdash-memberships/v/0.6.2) on EmDash 1.8.0. Use server rendering, a verified sender for sign-in links and a Stripe sandbox for your first test.
 
 ```sh
-pnpm add --save-exact @simplethingsltd/emdash-memberships@0.6.1
+pnpm add --save-exact @simplethingsltd/emdash-memberships@0.6.2
 ```
 
 Follow the [setup instructions](https://emdashmemberships.com/start.md) to register the plugin, protect a lesson and test it signed out. Check that the preview and search results leave the paid text out. Then grant a test reader access and open the lesson again.
 
-The [setup guide in the EmDash directory](https://plugins.emdashcms.com/plugins/@emdashmemberships.bsky.social/emdash-memberships) has its own version, 0.1.5. Installing the guide gives you instructions. The npm package above runs the membership checks.
+The [setup guide in the EmDash directory](https://plugins.emdashcms.com/plugins/@emdashmemberships.bsky.social/emdash-memberships) has its own version, 0.1.6. Installing the guide gives you instructions. The npm package above runs the membership checks.
 
 The tested hosts include EmDash 1.4 through 1.8 on Astro 6 and 7. Use Node.js 22.16 or later for Astro 6 and 22.23.4 or later for Astro 7. On a new Cloudflare D1 site, [check the indexes and scheduled jobs](https://emdashmemberships.com/changelog#first-sign-in) on a copy before opening sign-in. Existing members or purchases? Leave the first-install SQL alone.
 
-On D1 Free, the scheduled run at the top of the hour can exceed the 50-call limit on 0.6.1. Our EmDash 1.8.0 test with audit logging used 52 calls on a warm Worker and 53 after a restart. Test the whole hour including backups on a copy before switching on a timer.
+On Workers Free, each scheduled run can make 50 D1 calls. Our EmDash 1.8.0 test with audit logging used 43 calls after a restart on the hour. Creating a scheduled content archive took 88. Keep a separate database backup for purchases and queued email. Try a full restore on a copy before relying on your backups.
 
 ## Test a change
 

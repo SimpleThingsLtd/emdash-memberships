@@ -325,15 +325,20 @@ async function deliverJob(input: DeliveryContext, id: string): Promise<void> {
 }
 
 /** Bound each scheduler pass. Pending rows have a due-date index and completed rows retain only their deduplication marker. */
-export async function runLifecycleDeliveries(input: DeliveryContext): Promise<void> {
+export async function runLifecycleDeliveries(input: Omit<DeliveryContext, "config"> & {
+	config: EmCashConfig | (() => Promise<EmCashConfig>);
+	limit?: number;
+}): Promise<void> {
 	const now = input.now ?? new Date();
 	const due = await input.repositories.lifecycleJobs.query({
 		where: { state: { in: ["pending", "sending"] }, dueAt: { lte: now.toISOString() } },
-		orderBy: { dueAt: "asc" }, limit: 10,
+		orderBy: { dueAt: "asc" }, limit: input.limit ?? 10,
 	});
+	if (!due.items.length) return;
+	const context = { ...input, config: typeof input.config === "function" ? await input.config() : input.config };
 	for (const { id } of due.items) {
 		try {
-			await deliverJob(input, id);
+			await deliverJob(context, id);
 		} catch (error) {
 			input.runtime.log?.warn(`Membership email processing could not finish (${emailErrorName(error)}).`);
 		}

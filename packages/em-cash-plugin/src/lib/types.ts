@@ -12,7 +12,7 @@ import type { MembershipEmailSettings } from "./membership-email-config.js";
  * plugin; stored data is keyed by the ID.
  */
 export const EM_CASH_PLUGIN_ID = "em-cash";
-export const EM_CASH_PLUGIN_VERSION = "0.6.1";
+export const EM_CASH_PLUGIN_VERSION = "0.6.2";
 /** The npm package EmDash imports the plugin and its admin entry from. */
 export const EM_CASH_PACKAGE_NAME = "@simplethingsltd/emdash-memberships";
 export const EM_CASH_SESSION_COOKIE = "em_cash_session";

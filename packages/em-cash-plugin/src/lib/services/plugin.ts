@@ -105,6 +105,7 @@ import { effectiveStripeConfig, manageStripeConnection, stripeConnectionInput } 
 import { getCurrencyConfigurationError } from "../money.js";
 import { changePlanStripePrice, isStripePriceAction } from "./plan-stripe-prices.js";
 import { buildConnectionsPage, eventObjectId, recordRejectedSignature, recordSchedulerCheck, recordSignedDelivery } from "./connections.js";
+import { hourlyWork, scheduledMailLimit } from "./hourly-work.js";
 import {
 	classifyStripeSecretKeyMode,
 	getStripeClient,
@@ -1030,26 +1031,32 @@ export function createEmCashNativePlugin(): PluginDefinition<EmCashStorageConfig
 				await ensureBillingSchedule(ctx.cron);
 			},
 			cron: async (event, ctx) => {
-				if (event.name === MEMBER_DELIVERY_TASK) {
+				const tasks = await hourlyWork(event.name, ctx.cron);
+				const config = () => effectiveStripeConfig(ctx.kv, getEmCashConfig());
+				if (tasks.includes(MEMBER_DELIVERY_TASK)) {
 					const context = ctx as unknown as EmCashPluginContext;
 					await settleMemberPlans(context.storage.member_plan_state, repositoriesFromContext(context), context.storage.member_events);
 					await deliverAllMemberEvents(context.storage, ctx.kv);
-				} else if (event.name === BILLING_CHANGES_TASK) {
-					await recoverBillingChanges({ repositories: repositoriesFromContext(ctx as unknown as EmCashPluginContext), config: await effectiveStripeConfig(ctx.kv, getEmCashConfig()), kv: ctx.kv, emails: membershipEmailRuntime(ctx) });
+				}
+				if (tasks.includes(BILLING_CHANGES_TASK)) {
+					await recoverBillingChanges({ repositories: repositoriesFromContext(ctx as unknown as EmCashPluginContext), config, kv: ctx.kv, emails: membershipEmailRuntime(ctx) });
 					return;
 				}
-				if (event.name === LIFECYCLE_EMAIL_TASK) {
-					await runLifecycleDeliveries({ repositories: repositoriesFromContext(ctx as unknown as EmCashPluginContext), config: await effectiveStripeConfig(ctx.kv, getEmCashConfig()), runtime: membershipEmailRuntime(ctx) });
+				if (tasks.includes(LIFECYCLE_EMAIL_TASK)) {
+					await runLifecycleDeliveries({
+						repositories: repositoriesFromContext(ctx as unknown as EmCashPluginContext),
+						config, runtime: membershipEmailRuntime(ctx), limit: scheduledMailLimit(),
+					});
 					await pruneRegisterViews((ctx.storage as EmCashStorageCollections).member_register_pages);
 					return;
 				}
-				if (event.name === GIFT_TASK) {
+				if (tasks.includes(GIFT_TASK)) {
 					const repositories = repositoriesFromContext(ctx as unknown as EmCashPluginContext);
 					await syncFoundingLaunches(repositories);
 					await dispatchGifts(repositories, ctx.email, new Date(), {
 						config: getEmCashConfig(), runtime: membershipEmailRuntime(ctx),
 					});
-				} else if (event.name === MAILCHIMP_SYNC_TASK) await syncMailchimpAudience(ctx.kv);
+				} else if (tasks.includes(MAILCHIMP_SYNC_TASK)) await syncMailchimpAudience(ctx.kv);
 				else await recordSchedulerCheck(event, ctx);
 			},
 		},
