@@ -68,6 +68,7 @@ interface RuleFormValues {
 	ttlHours?: number;
 	freeCount?: number;
 	windowDays?: number;
+	meterByVerifiedReader?: boolean;
 	interval?: SubscriptionInterval;
 	yearlyPriceUsd?: number;
 	teamSeatsMax?: number;
@@ -639,6 +640,9 @@ function describePresetName(values: Pick<RuleRecord, "scopeType" | "model">): st
 				: values.scopeType === "collection"
 					? "Collection membership"
 					: "Article membership";
+		case "free":
+			// Free plans are created on their own admin page, never this form.
+			return "Free membership";
 	}
 }
 
@@ -802,6 +806,8 @@ function titleizeRuleModel(model: RuleModel): string {
 			return "Metered free";
 		case "subscription":
 			return "Membership";
+		case "free":
+			return "Free membership";
 	}
 }
 
@@ -1249,6 +1255,9 @@ function describeReaderExperience(
 			return "Unlocks a single article with no expiry.";
 		case "subscription":
 			return `Unlocks ${describeMembershipScope(values.scopeType)} while a membership is active: ${describeMembershipTerms(values, config.currency)}.`;
+		case "free":
+			// Free plans are created on their own admin page, never this form.
+			return "Unlocks the plan's scope while the free membership is active.";
 	}
 }
 
@@ -2986,6 +2995,10 @@ function savedRuleSettingFields(rule: RuleRecord, currency: string) {
 		fields.push({ label: "Window", value: `${rule.windowDays} days` });
 	}
 
+	if (rule.meterByVerifiedReader) {
+		fields.push({ label: "Metered by", value: "Proved email address when signed in" });
+	}
+
 	if (rule.model === "subscription") {
 		fields.push(...membershipSettingFields(rule, currency));
 	}
@@ -3395,6 +3408,18 @@ export function buildAdminPage(input: {
 						initialValue: activeFormValues.windowDays,
 						min: 1,
 					}),
+					condition: { field: "model", eq: "metered-free" },
+				},
+				{
+					...elements.select(
+						"meterByVerifiedReader",
+						"Count a signed-in reader's free reads by",
+						[
+							{ label: "Their browser cookie (default)", value: "false" },
+							{ label: "Their proved email address, once they sign in", value: "true" },
+						],
+						{ initialValue: String(activeFormValues.meterByVerifiedReader === true) },
+					),
 					condition: { field: "model", eq: "metered-free" },
 				},
 				{

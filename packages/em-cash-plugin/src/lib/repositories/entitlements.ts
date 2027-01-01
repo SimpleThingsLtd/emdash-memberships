@@ -22,6 +22,8 @@ export interface EntitlementsRepository {
 		nowIso: string;
 		contentId: string;
 		collection: string;
+		/** See `matchActiveEntitlements`: a second content ID an exact purchase may be held under. */
+		alsoContentId?: string;
 	}): Promise<{ exact: EntitlementRecord | null; wildcard: EntitlementRecord | null }>;
 	/**
 	 * Every entitlement held by any of these subjects (type and ID both
@@ -83,6 +85,28 @@ export interface EntitlementsRepository {
 	listAll(): Promise<EntitlementRecord[]>;
 	listGiftRecords(): Promise<EntitlementRecord[]>;
 	listSince(sinceIso: string): Promise<EntitlementRecord[]>;
+	/**
+	 * One page of active entitlements expiring in `[from, through]`, either
+	 * owner grants (`source: "grant"`, which covers team seats too) or gifts
+	 * and founding offers (`giftKind`). One indexed query on `status` plus
+	 * `expiresAt`, filtered server-side to the window; `source`/`giftKind`
+	 * are checked again in memory in case storage ever matched loosely.
+	 * Subscription-backed entitlements are never included here: their
+	 * expiry mirrors the subscription record already covered by
+	 * `SubscriptionsRepository.listEndingSoon`, and listing them here too
+	 * would flag an ordinarily renewing membership as "ending soon". A
+	 * suspended grant (`suspendedAt` set) is excluded too: it already gives
+	 * no access (`isActiveEntitlement` in entitlement-match.ts returns
+	 * false once suspended), so it is not "ending soon" — it has already
+	 * ended, by the owner's own action, and `status` stays `"active"` only
+	 * so a later resume can restore the original end date.
+	 */
+	listEndingSoon(
+		input: { from: string; through: string; limit: number; cursor: string | null } & (
+			| { source: "grant"; giftKinds?: never }
+			| { giftKinds: readonly string[]; source?: never }
+		),
+	): Promise<{ records: EntitlementRecord[]; cursor: string | null }>;
 }
 
 /**
@@ -336,6 +360,23 @@ export function createEntitlementsRepository(collection: StorageCollection<Entit
 				},
 				orderBy: { createdAt: "desc" },
 			});
+		},
+
+		async listEndingSoon(input) {
+			const result = await collection.query({
+				where: {
+					status: "active",
+					expiresAt: { gte: input.from, lte: input.through },
+					...(input.source ? { source: input.source } : { giftKind: { in: [...input.giftKinds] } }),
+				},
+				limit: input.limit,
+				...(input.cursor ? { cursor: input.cursor } : {}),
+			});
+			const records = result.items
+				.map((item) => item.data)
+				.filter((record) => record.status === "active" && Boolean(record.expiresAt) && !record.suspendedAt &&
+					(input.source ? record.source === input.source : input.giftKinds.includes(record.giftKind ?? "")));
+			return { records, cursor: result.cursor ?? null };
 		},
 	};
 }

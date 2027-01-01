@@ -4,9 +4,21 @@ import { PluginRouteError, ulid } from "emdash";
 import { matchesPathPattern, comparePathRules } from "../access-rules.js";
 import { readerTermScope } from "../protection-terms.js";
 import { sha256Hex } from "../rate-limit.js";
+import { translationSiblingContentIds, translationSiblingContentIdsForSlugs } from "../services/content-translations.js";
 import type { EmCashConfig, ProtectionTerm, RuleModel, RuleRecord, RuleScopeType } from "../types.js";
 
 export const FREE_CAPABILITIES_KEY = "membership:free-capabilities";
+
+/**
+ * The entry whose direct protection is being resolved, so a scope lookup
+ * with no rule of its own can fall back to a sibling translation's rule.
+ * Optional everywhere it is accepted: a caller that omits it (or a site
+ * with no translation) sees exactly the previous behaviour.
+ */
+export interface ContentTranslationContext {
+	entryId: string;
+	translationGroup?: string | null;
+}
 
 export async function freeCapabilities(kv: KVAccess): Promise<string[]> {
 	return (await kv.get<string[]>(FREE_CAPABILITIES_KEY)) ?? [];
@@ -43,16 +55,29 @@ export interface RulesRepository {
 	 * editor-selected plan, creation time and ID tie breakers.
 	 */
 	listByScope(scopeType: RuleScopeType, scopeKey: string): Promise<RuleRecord[]>;
-	/** All equally specific matches, in precedence order, for explaining conflicts. */
-	matchingScopeRules(collection: string, contentId: string, terms?: readonly ProtectionTerm<string>[], url?: string): Promise<RuleRecord[]>;
+	/**
+	 * All equally specific matches, in precedence order, for explaining
+	 * conflicts. `translation` lets a direct entry lookup with no rule of its
+	 * own fall back to a sibling translation's direct rule (see
+	 * `ContentTranslationContext`); an explicit rule on this exact content ID
+	 * always wins first and is returned without looking at any translation.
+	 */
+	matchingScopeRules(collection: string, contentId: string, terms?: readonly ProtectionTerm<string>[], url?: string, translation?: ContentTranslationContext): Promise<RuleRecord[]>;
 	/** The rule that gates this scope. Editing prices does not change precedence. */
 	findByScope(scopeType: RuleScopeType, scopeKey: string): Promise<RuleRecord | null>;
 	/**
+	 * Every direct (`content`-scoped) rule set on any of these content IDs,
+	 * in one batched query per 50 IDs. When more than one matches (several
+	 * translations each carry their own rule), the oldest wins, matching how
+	 * one scope's own rules are ordered elsewhere.
+	 */
+	directRulesForContentIds(contentIds: readonly string[]): Promise<RuleRecord[]>;
+	/**
 	 * The governing cohort at the most specific entry, path, term, collection or site scope.
 	 */
-	resolveScopeForContent(collection: string, contentId: string, terms?: readonly ProtectionTerm<string>[], url?: string): Promise<RuleRecord[]>;
+	resolveScopeForContent(collection: string, contentId: string, terms?: readonly ProtectionTerm<string>[], url?: string, translation?: ContentTranslationContext): Promise<RuleRecord[]>;
 	/** The rule that gates an entry: the first of `resolveScopeForContent`. */
-	resolveForContent(collection: string, contentId: string, terms?: readonly ProtectionTerm<string>[], url?: string): Promise<RuleRecord | null>;
+	resolveForContent(collection: string, contentId: string, terms?: readonly ProtectionTerm<string>[], url?: string, translation?: ContentTranslationContext): Promise<RuleRecord | null>;
 	listTermProtections(): Promise<RuleRecord[]>;
 	listPathRules(): Promise<RuleRecord[]>;
 	forTerms(terms: readonly ProtectionTerm<string>[]): Promise<RuleRecord[]>;
@@ -103,6 +128,25 @@ export async function protectionRuleId(scope: RuleScopeType, key: string): Promi
 }
 
 export function createRulesRepository(collection: StorageCollection<RuleRecord>, kv: KVAccess): RulesRepository {
+	/** Every direct (`content`-scoped) rule's `scopeKey` among `ids`, batched at 50. */
+	async function directRuleScopeKeys(ids: readonly string[]): Promise<Set<string>> {
+		const found = new Set<string>();
+		for (let offset = 0; offset < ids.length; offset += 50) {
+			const chunk = ids.slice(offset, offset + 50);
+			let cursor: string | undefined;
+			do {
+				const page = await collection.query({
+					where: { scopeType: "content", scopeKey: { in: chunk } },
+					limit: 100,
+					cursor,
+				});
+				for (const item of page.items) found.add(item.data.scopeKey);
+				cursor = page.cursor;
+			} while (cursor);
+		}
+		return found;
+	}
+
 	return {
 		freeCapabilities: () => freeCapabilities(kv),
 		async list(limit = 50, models) {
@@ -272,9 +316,18 @@ export function createRulesRepository(collection: StorageCollection<RuleRecord>,
 			return rules.sort(comparePathRules);
 		},
 
-		async matchingScopeRules(collectionName, contentId, terms = [], url) {
+		async matchingScopeRules(collectionName, contentId, terms = [], url, translation) {
 			const direct = await this.listByScope("content", contentId);
 			if (direct.length) return direct;
+			if (translation) {
+				const siblingIds = await translationSiblingContentIds(
+					collectionName, translation.entryId, translation.translationGroup,
+				);
+				if (siblingIds.length) {
+					const inheritedFromTranslation = await this.directRulesForContentIds(siblingIds);
+					if (inheritedFromTranslation.length) return inheritedFromTranslation;
+				}
+			}
 			const pathRules = (await this.listPathRules()).filter((rule) =>
 				matchesPathPattern(rule.scopeKey, url ?? `/${contentId}`));
 			if (pathRules.length) return pathRules.filter((rule) => rule.scopeKey === pathRules[0].scopeKey).sort(compareRulePriority);
@@ -284,12 +337,35 @@ export function createRulesRepository(collection: StorageCollection<RuleRecord>,
 			return inherited.length ? inherited : this.listByScope("site", "default");
 		},
 
-		async resolveScopeForContent(collectionName, contentId, terms, url) {
-			return governingRules(await this.matchingScopeRules(collectionName, contentId, terms, url));
+		async directRulesForContentIds(contentIds) {
+			const unique = [...new Set(contentIds)];
+			if (!unique.length) return [];
+			const found: RuleRecord[] = [];
+			for (let offset = 0; offset < unique.length; offset += 50) {
+				const chunk = unique.slice(offset, offset + 50);
+				let cursor: string | undefined;
+				do {
+					const page = await collection.query({
+						where: { scopeType: "content", scopeKey: { in: chunk } },
+						limit: 100,
+						cursor,
+					});
+					found.push(...page.items.map((item) => item.data));
+					cursor = page.cursor;
+				} while (cursor);
+			}
+			if (!found.length) return [];
+			const sorted = found.sort(compareRulesByAge);
+			const winningScopeKey = sorted[0].scopeKey;
+			return sorted.filter((rule) => rule.scopeKey === winningScopeKey);
 		},
 
-		async resolveForContent(collectionName, contentId, terms, url) {
-			return (await this.resolveScopeForContent(collectionName, contentId, terms, url))[0] ?? null;
+		async resolveScopeForContent(collectionName, contentId, terms, url, translation) {
+			return governingRules(await this.matchingScopeRules(collectionName, contentId, terms, url, translation));
+		},
+
+		async resolveForContent(collectionName, contentId, terms, url, translation) {
+			return (await this.resolveScopeForContent(collectionName, contentId, terms, url, translation))[0] ?? null;
 		},
 
 		async protectedContentIds(collectionName, contentIds) {
@@ -297,18 +373,27 @@ export function createRulesRepository(collection: StorageCollection<RuleRecord>,
 			if (await this.findByScope("collection", collectionName) || await this.findByScope("site", "default")) {
 				return contentIds;
 			}
-			const protectedIds = new Set<string>();
-			for (let offset = 0; offset < contentIds.length; offset += 50) {
-				let cursor: string | undefined;
-				do {
-					const page = await collection.query({
-						where: { scopeType: "content", scopeKey: { in: contentIds.slice(offset, offset + 50) } },
-						limit: 100,
-						cursor,
-					});
-					for (const item of page.items) protectedIds.add(item.data.scopeKey);
-					cursor = page.cursor;
-				} while (cursor);
+			const protectedIds = await directRuleScopeKeys(contentIds);
+
+			// A content ID with no direct rule of its own may still be protected
+			// through a sibling translation's direct rule, the same fallback
+			// `matchingScopeRules`/`resolveForContent` apply one entry at a time.
+			// `translationSiblingContentIdsForSlugs` costs nothing extra on a site
+			// with no i18n configured, so this stays free for the common case.
+			const unprotected = contentIds.filter((id) => !protectedIds.has(id));
+			if (unprotected.length) {
+				const prefix = `${collectionName}/`;
+				const slugs = unprotected
+					.filter((id) => id.startsWith(prefix))
+					.map((id) => id.slice(prefix.length));
+				const siblingsByContentId = await translationSiblingContentIdsForSlugs(collectionName, slugs);
+				const candidateSiblingIds = [...new Set([...siblingsByContentId.values()].flat())];
+				if (candidateSiblingIds.length) {
+					const siblingProtectedIds = await directRuleScopeKeys(candidateSiblingIds);
+					for (const [contentId, siblingIds] of siblingsByContentId) {
+						if (siblingIds.some((siblingId) => siblingProtectedIds.has(siblingId))) protectedIds.add(contentId);
+					}
+				}
 			}
 			return [...protectedIds];
 		},

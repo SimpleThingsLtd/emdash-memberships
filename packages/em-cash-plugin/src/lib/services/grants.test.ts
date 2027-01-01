@@ -28,8 +28,10 @@ import {
 	GRANT_END_PAST,
 	GRANT_RULE_INVALID,
 	grantMembership,
+	resumeGrant,
 	REVOKE_NOT_A_GRANT,
 	revokeGrant,
+	suspendGrant,
 } from "./grants.js";
 import { getMembershipStatus } from "./membership-status.js";
 import { membershipPopulation, summarizeMemberships, withMembershipTiles } from "./memberships-summary.js";
@@ -185,6 +187,7 @@ describe("granting access by hand", () => {
 			signedIn: true,
 			memberships: [],
 			billingMemberships: [],
+			pendingRequests: [],
 		});
 	});
 
@@ -369,6 +372,7 @@ describe("granting access by hand", () => {
 					granted: true,
 				},
 			],
+			pendingRequests: [],
 		});
 		expect(JSON.stringify(status)).not.toContain("guest@example.com");
 	});
@@ -544,5 +548,87 @@ describe("the Members admin page", () => {
 		});
 		expect(page.toast).toEqual({ type: "error", message: GRANT_RULE_INVALID });
 		expect(await repositories.entitlements.listGrants()).toEqual([]);
+	});
+});
+
+describe("suspending and resuming a grant", () => {
+	it("gives no access while suspended, without losing its note, end date or history, and resuming restores it exactly", async () => {
+		const repositories = await site();
+		const granted = await grantMembership({
+			repositories,
+			email: "guest@example.com",
+			ruleId: "rule-videos",
+			endsOn: "2027-01-31",
+			note: "Teacher training cohort",
+			grantedBy: "admin-user-1",
+			now: NOW,
+		});
+		if (!granted.ok) throw new Error("setup failed");
+		const cookie = await signIn(repositories, "guest@example.com");
+		expect(await readVideo(repositories, cookie)).toMatchObject({ allowed: true });
+
+		const suspended = await suspendGrant({ repositories, id: granted.record.id, actor: "admin-2", now: NOW });
+		expect(suspended.ok).toBe(true);
+		expect(await readVideo(repositories, cookie)).toMatchObject({ allowed: false });
+		const afterSuspend = await repositories.entitlements.get(granted.record.id);
+		expect(afterSuspend).toMatchObject({
+			status: "active",
+			suspendedAt: NOW.toISOString(),
+			suspendedBy: "admin-2",
+			note: "Teacher training cohort",
+			expiresAt: "2027-01-31T23:59:59.999Z",
+			createdAt: granted.record.createdAt,
+		});
+
+		const resumed = await resumeGrant({ repositories, id: granted.record.id, actor: "admin-2", now: NOW });
+		expect(resumed.ok).toBe(true);
+		expect(await readVideo(repositories, cookie)).toMatchObject({ allowed: true });
+		const afterResume = await repositories.entitlements.get(granted.record.id);
+		expect(afterResume).toMatchObject({
+			suspendedAt: null,
+			suspendedBy: null,
+			note: "Teacher training cohort",
+			expiresAt: "2027-01-31T23:59:59.999Z",
+		});
+	});
+
+	it("suspending twice, and resuming a grant that is not suspended, are idempotent", async () => {
+		const repositories = await site();
+		const granted = await grantMembership({ repositories, email: "guest@example.com", ruleId: "rule-videos", now: NOW });
+		if (!granted.ok) throw new Error("setup failed");
+
+		const resumedFirst = await resumeGrant({ repositories, id: granted.record.id, actor: "admin-1", now: NOW });
+		expect(resumedFirst).toMatchObject({ ok: true, already: true });
+
+		const first = await suspendGrant({ repositories, id: granted.record.id, actor: "admin-1", now: NOW });
+		expect(first).toMatchObject({ ok: true, already: false });
+		const second = await suspendGrant({ repositories, id: granted.record.id, actor: "admin-2", now: NOW });
+		expect(second).toMatchObject({ ok: true, already: true });
+		// The second, idempotent call did not overwrite who first suspended it.
+		expect((await repositories.entitlements.get(granted.record.id))?.suspendedBy).toBe("admin-1");
+	});
+
+	it("cannot suspend or resume a revoked grant, or something that is not a grant at all", async () => {
+		const repositories = await site();
+		const granted = await grantMembership({ repositories, email: "guest@example.com", ruleId: "rule-videos", now: NOW });
+		if (!granted.ok) throw new Error("setup failed");
+		await revokeGrant({ repositories, id: granted.record.id, now: NOW });
+
+		expect((await suspendGrant({ repositories, id: granted.record.id, now: NOW })).ok).toBe(false);
+		expect((await resumeGrant({ repositories, id: granted.record.id, now: NOW })).ok).toBe(false);
+		expect((await suspendGrant({ repositories, id: "does-not-exist", now: NOW })).ok).toBe(false);
+	});
+
+	it("two concurrent suspend requests: exactly one is applied, the other is refused rather than double-recorded", async () => {
+		const repositories = await site();
+		const granted = await grantMembership({ repositories, email: "guest@example.com", ruleId: "rule-videos", now: NOW });
+		if (!granted.ok) throw new Error("setup failed");
+
+		const [a, b] = await Promise.all([
+			suspendGrant({ repositories, id: granted.record.id, actor: "admin-1", now: NOW }),
+			suspendGrant({ repositories, id: granted.record.id, actor: "admin-2", now: NOW }),
+		]);
+		expect([a.ok, b.ok].filter(Boolean)).toHaveLength(1);
+		expect((await repositories.entitlements.get(granted.record.id))?.suspendedAt).toBe(NOW.toISOString());
 	});
 });

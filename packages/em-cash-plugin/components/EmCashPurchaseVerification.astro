@@ -1,21 +1,34 @@
 ---
+import { readerDefaultLocale, readerMessages, resolveReaderLocale } from "../dist/site.js";
 import EmCashSignInCheck from "./EmCashSignInCheck.astro";
-interface Props { returnPath: string; message?: string; }
-const { returnPath, message = "Verify your email before buying a membership. Use your existing membership email if you have one." } = Astro.props;
+interface Props {
+	returnPath: string;
+	message?: string;
+	/** Overrides the reader's locale. See `EmCashPaywall`'s `locale` prop. */
+	locale?: string;
+}
+const { returnPath, message, locale: localeOverride } = Astro.props;
+const locale = resolveReaderLocale({
+	override: localeOverride,
+	astroLocale: Astro.currentLocale,
+	siteDefaultLocale: readerDefaultLocale(),
+});
+const t = readerMessages(locale).purchaseVerification;
+const resolvedMessage = message ?? t.defaultMessage;
 ---
 
 <form data-em-cash-purchase-verification data-return-path={returnPath} hidden>
-	<p>{message}</p>
+	<p>{resolvedMessage}</p>
 	<label>
-		Email address
+		{t.emailAddressLabel}
 		<input type="email" name="email" autocomplete="email" required maxlength="254" />
 	</label>
-	<EmCashSignInCheck />
-	<button type="submit" class="em-cash-button em-cash-button--primary">Send verification link</button>
+	<EmCashSignInCheck locale={locale} />
+	<button type="submit" class="em-cash-button em-cash-button--primary">{t.sendVerificationLink}</button>
 	<p data-em-cash-verification-status role="status"></p>
 </form>
 
-<script is:inline>
+<script is:inline define:vars={{ requestingLink: t.requestingLink, verificationUnavailable: t.verificationUnavailable }}>
 	document.querySelectorAll("[data-em-cash-purchase-verification]").forEach((form) => {
 		if (form.hasAttribute("data-em-cash-bound")) return;
 		form.setAttribute("data-em-cash-bound", "");
@@ -24,7 +37,7 @@ const { returnPath, message = "Verify your email before buying a membership. Use
 			const button = form.querySelector("button");
 			const status = form.querySelector("[data-em-cash-verification-status]");
 			button.disabled = true;
-			status.textContent = "Requesting your verification link…";
+			status.textContent = requestingLink;
 			try {
 				const fields = new FormData(form);
 				const response = await fetch("/_emdash/api/plugins/em-cash/signin", {
@@ -40,10 +53,10 @@ const { returnPath, message = "Verify your email before buying a membership. Use
 				});
 				const payload = await response.json();
 				const data = payload?.data;
-				if (!response.ok || !data?.ok) throw new Error(data?.message ?? payload?.error?.message ?? "Email verification is unavailable. Please try again.");
+				if (!response.ok || !data?.ok) throw new Error(data?.message ?? payload?.error?.message ?? verificationUnavailable);
 				status.textContent = data.message;
 			} catch (error) {
-				status.textContent = error instanceof Error ? error.message : "Email verification is unavailable. Please try again.";
+				status.textContent = error instanceof Error ? error.message : verificationUnavailable;
 			} finally { button.disabled = false; }
 		});
 	});

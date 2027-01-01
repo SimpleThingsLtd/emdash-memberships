@@ -1,0 +1,63 @@
+---
+// Starter membership page, written by `emdash-memberships init`.
+//
+// This is a trimmed version of the reference implementation published at
+// https://emdashmemberships.com/examples.md (src/pages/membership.astro).
+// `test/init-templates-match-examples.test.mjs` checks every call this page
+// makes to the plugin still appears in that reference, so this file cannot
+// silently fall behind it. See README.md > Quickstart for the full tour.
+import { coversScope, ensureReaderCookie, finalizeCheckoutReturn, getMembershipStatus, listMembershipPlans, memberProfile } from "@simplethingsltd/emdash-memberships/site";
+import EmCashSubscribe from "@simplethingsltd/emdash-memberships/components/EmCashSubscribe.astro";
+import EmCashFreePlan from "@simplethingsltd/emdash-memberships/components/EmCashFreePlan.astro";
+
+// Protected pages must never be cached between readers.
+Astro.cache.set(false);
+Astro.response.headers.set("Cache-Control", "private, no-store");
+
+const checkout = await finalizeCheckoutReturn({ request: Astro.request, url: Astro.url });
+const readerCookie = ensureReaderCookie(Astro.request);
+for (const instruction of [...(readerCookie ? [readerCookie] : []), ...checkout.cookies]) {
+  const { name, value, ...options } = instruction;
+  Astro.cookies.set(name, value, { path: "/", httpOnly: true, sameSite: "lax", ...options });
+}
+if (checkout.redirectTo) {
+  const target = new URL(checkout.redirectTo, Astro.url);
+  if (checkout.error) target.searchParams.set("checkout", "incomplete");
+  return new Response(null, { status: 302, headers: { "Cache-Control": "private, no-store", Location: target.pathname + target.search } });
+}
+
+const status = await getMembershipStatus(Astro.request);
+const recurring = status.memberships.filter((membership) => !membership.oneTimeKind);
+const offered = (await listMembershipPlans(Astro.request)).filter((plan) => !coversScope(recurring, plan));
+const plans = offered.filter((plan) => plan.kind === "paid" && !plan.requiresApproval);
+const freePlans = offered.filter((plan) => plan.kind === "free" || plan.requiresApproval);
+const profile = freePlans.length > 0 ? await memberProfile(Astro.request) : undefined;
+---
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Membership</title>
+  </head>
+  <body>
+    <h1>Membership</h1>
+    {status.isMember ? (
+      <p>Your membership is active. <a href="/account">Manage your account</a>.</p>
+    ) : (
+      <p>Choose a plan to get full access.</p>
+    )}
+    {Astro.url.searchParams.get("em_cash_checkout") === "cancelled" && <p>You left checkout before finishing. You can choose a plan again.</p>}
+    {Astro.url.searchParams.get("checkout") === "incomplete" && <p>We could not confirm your payment. <a href="/account">Sign in by email</a> to check your membership.</p>}
+    {plans.length > 0 ? (
+      status.stripeCheckoutAvailable === true ? (
+        <EmCashSubscribe plans={plans} returnPath="/membership" />
+      ) : (
+        <p>Stripe is not connected yet. Connect it in the admin under Memberships &rarr; Connections, or set the three environment variables, then reload this page.</p>
+      )
+    ) : (
+      !status.isMember && freePlans.length === 0 && <p>No plan has been set up yet. Create one in the admin under Memberships.</p>
+    )}
+    {freePlans.length > 0 && (
+      <EmCashFreePlan plans={freePlans} pendingRuleIds={status.pendingRequests} profile={profile} signInPath="/account" />
+    )}
+  </body>
+</html>

@@ -1,5 +1,6 @@
 import type { MembershipEmailAudience, MembershipEmailEvent, MembershipEmailKind, ScheduledEmailKind } from "./membership-email-config.js";
-import { buildMembershipEmail, escapeEmailHtml, singleLine, type MembershipEmailFacts, type MembershipEmailMessage } from "./membership-email-templates.js";
+import { escapeEmailHtml, singleLine, type MembershipEmailFacts, type MembershipEmailMessage } from "./membership-email-templates.js";
+import { buildLocalizedCoreEmail, scheduledLocaleDefault } from "./email-locale/index.js";
 
 export interface EmailTemplate {
 	subject: string;
@@ -16,6 +17,10 @@ const DEFAULTS: Record<ScheduledEmailKind, EmailTemplate> = {
 	"member.win_back": {
 		subject: "Would you like to rejoin {{site}}?",
 		body: "You previously had a {{plan}} membership at {{site}}. If you would like to become a member again, visit your account to see the membership options.",
+	},
+	"member.access_ending": {
+		subject: "Your access to {{site}} ends on {{date}}",
+		body: "Your {{plan}} membership is set to end on {{date}}, and your access ends with it. If you would like to keep it, visit your account to resume before then.",
 	},
 	"member.gift_received": {
 		subject: "You received a gift membership to {{site}}",
@@ -61,6 +66,10 @@ const DEFAULTS: Record<ScheduledEmailKind, EmailTemplate> = {
 		subject: "Your team membership at {{site}} has changed",
 		body: "Your team's {{plan}} membership has changed. Visit your account to see your current access.",
 	},
+	"member.plan_approved": {
+		subject: "Your application for {{plan}} at {{site}} was approved",
+		body: "Your application for {{plan}} has been approved. You can now join from the membership page.",
+	},
 };
 
 const placeholder = /\{\{([a-z_]+)\}\}/g;
@@ -93,16 +102,34 @@ function escapedParagraphs(text: string): string {
 	return text.split(/\n\s*\n/).map((part) => `<p>${escapeEmailHtml(part).replace(/\n/g, "<br>")}</p>`).join("\n");
 }
 
-/** Publisher overrides are plain text. Checkout names and member addresses are never template fields. */
+/**
+ * Publisher overrides are plain text. Checkout names and member addresses
+ * are never template fields.
+ *
+ * `locale` picks the default wording only: the ten core events render with
+ * `buildLocalizedCoreEmail`, and `member.trial_ending` / `member.win_back`
+ * pick up their translated `{{site}}`/`{{plan}}`/... template when one
+ * exists for `locale` (see `email-locale/scheduled-defaults.ts`); every
+ * other scheduled kind (gifts, teams, founding) stays English. A publisher
+ * override (`template`) always wins over any default, in any locale.
+ */
 export function renderLifecycleEmail(
 	kind: MembershipEmailKind,
 	facts: MembershipEmailFacts,
 	template?: EmailTemplate | null,
 	actionUrl?: string,
+	locale?: string | null,
 ): MembershipEmailMessage {
-	const extra = (DEFAULTS as Partial<Record<MembershipEmailKind, EmailTemplate>>)[kind];
+	const localeExtra =
+		kind === "member.trial_ending" ||
+		kind === "member.win_back" ||
+		kind === "member.access_ending" ||
+		kind === "member.plan_approved"
+			? scheduledLocaleDefault(kind, locale)
+			: undefined;
+	const extra = localeExtra ?? (DEFAULTS as Partial<Record<MembershipEmailKind, EmailTemplate>>)[kind];
 	const [audience, event] = kind.split(".") as [MembershipEmailAudience, MembershipEmailEvent];
-	const original = extra ? null : buildMembershipEmail(audience, event, facts);
+	const original = extra ? null : buildLocalizedCoreEmail(locale, audience, event, facts);
 	const subject = template?.subject || extra?.subject;
 	const body = template?.body || extra?.body;
 	const result = {

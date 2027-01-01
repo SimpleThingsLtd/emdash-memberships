@@ -71,7 +71,7 @@ describe("membership email controls", () => {
 		} as Parameters<typeof lifecycleAdminPage>[0];
 		const page = (interaction: AdminInteraction) => lifecycleAdminPage(ctx, interaction, f.config, f.repositories.membershipEmails);
 		const edit = (operation: string, extra: Record<string, unknown> = {}) => page({
-			type: "form_submit", action_id: "lifecycle_edit:member.joined:-",
+			type: "form_submit", action_id: "lifecycle_edit:member.joined:en:-",
 			values: { subject: "News from {{site}}", body: "<b>From {{plan}}</b>", operation, to: "other@example.test", ...extra },
 		});
 		await expect(lifecycleAdminPage({ ...ctx, user: { ...ctx.user!, role: 40 } }, { type: "page_load" }, f.config, f.repositories.membershipEmails)).rejects.toMatchObject({ status: 403 });
@@ -94,13 +94,42 @@ describe("membership email controls", () => {
 		});
 		expect(f.send.mock.calls[1]![0]).toMatchObject({ to: email, subject: "News from Example Press" });
 		expect(f.send.mock.calls[1]![0].text).not.toContain("Untrusted");
-		expect((await page({ type: "form_submit", action_id: "lifecycle_edit:member.joined:" + rev, values: { operation: "reset" } })).toast?.type).toBe("success");
+		expect((await page({ type: "form_submit", action_id: "lifecycle_edit:member.joined:en:" + rev, values: { operation: "reset" } })).toast?.type).toBe("success");
 		const history = await f.repositories.membershipEmails.history();
 		expect(history).toHaveLength(2);
 		expect(await f.repositories.membershipEmails.memberHistory(await sha256Hex(email))).toEqual([history[0]]);
 		expect(await f.repositories.membershipEmails.memberHistory(await sha256Hex("editor@example.test"))).toEqual([]);
 		expect(history[1]).toMatchObject({ test: true, status: "accepted" });
 		expect(JSON.stringify(history)).not.toMatch(/@|Example Press|Untrusted/);
+	});
+
+	it("edits a locale's wording separately from English, and an unedited locale renders the shipped translation", async () => {
+		const f = fixture();
+		const ctx = {
+			user: { role: 50, email: "editor@example.test" }, email: f.runtime.sender, site: { name: "Example Press" },
+		} as Parameters<typeof lifecycleAdminPage>[0];
+		const page = (interaction: AdminInteraction) => lifecycleAdminPage(ctx, interaction, f.config, f.repositories.membershipEmails);
+
+		// Opening the picker for French shows the shipped French wording, not English.
+		const opened = await page({ type: "form_submit", action_id: "lifecycle_choose", values: { kind: "member.joined", locale: "fr" } });
+		expect(JSON.stringify(opened.blocks)).toContain("Bienvenue sur");
+		expect(JSON.stringify(opened.blocks)).not.toContain("Welcome to");
+
+		// Saving a French-only override does not touch the English template.
+		const saveFrench = await page({
+			type: "form_submit", action_id: "lifecycle_edit:member.joined:fr:-",
+			values: { subject: "Bonjour de {{site}}", body: "Merci {{plan}}", operation: "save" },
+		});
+		expect(saveFrench.toast?.type).toBe("success");
+		expect(await f.repositories.membershipEmails.template("member.joined")).toBeNull();
+		expect((await f.repositories.membershipEmails.template("member.joined", "fr"))!.value).toEqual({
+			subject: "Bonjour de {{site}}", body: "Merci {{plan}}",
+		});
+
+		// English is unaffected, and still renders the built-in wording.
+		const english = await page({ type: "form_submit", action_id: "lifecycle_choose", values: { kind: "member.joined", locale: "en" } });
+		expect(JSON.stringify(english.blocks)).toContain("Welcome to Example Press");
+		expect(JSON.stringify(english.blocks)).not.toContain("Bonjour de");
 	});
 
 	it("requires one verified mailbox and a same-origin POST to change the independent offers preference", async () => {
@@ -136,6 +165,43 @@ describe("scheduled membership email", () => {
 		expect(await f.repositories.membershipEmails.history()).toMatchObject([{ kind: "member.win_back", status: "accepted" }]);
 	});
 
+	it("renders a scheduled reminder in the locale tied to this subscription's own reader record, not a newer, unrelated record for the same address", async () => {
+		const f = fixture();
+		await f.repositories.membershipEmails.saveTemplate("member.win_back", null, { subject: "Revenez", body: "Message." }, "fr");
+		// The subscription this reminder is about belongs to cus_1; its reader
+		// record is given a locale.
+		await f.repositories.readers.recordPurchase({ email, stripeCustomerId: "cus_1", wallet: null, amountUsd: 5 });
+		await f.repositories.readers.recordLocale(email, "fr");
+		// A later, unrelated purchase under a different card (decision 18: the
+		// same address can hold more than one reader record) creates a newer
+		// record for the same address, with no locale of its own.
+		await f.repositories.readers.recordPurchase({ email, stripeCustomerId: "cus_2", wallet: null, amountUsd: 5 });
+		await scheduleWinBack(f);
+		await runLifecycleDeliveries({ ...f, now: later(8) });
+		expect(f.send).toHaveBeenCalledTimes(1);
+		// Picking the newest record for the address (cus_2, no locale) would
+		// have rendered in English instead.
+		expect(f.send.mock.calls[0]![0]).toMatchObject({ to: email, subject: "Revenez" });
+	});
+
+	it("renders a plan-approval notice in the reader's own locale, with the shipped French default when no override is saved", async () => {
+		const f = fixture();
+		await f.repositories.readers.recordPurchase({ email, stripeCustomerId: "cus_approved", wallet: null, amountUsd: 0 });
+		await f.repositories.readers.recordLocale(email, "fr");
+		await queueMembershipNotice({
+			...f, kind: "member.plan_approved", eventId: "plan-request-1", recipient: email,
+			planName: "Example", actionPath: "/membership",
+		});
+		await runLifecycleDeliveries({ ...f, now: later(1) });
+		expect(f.send).toHaveBeenCalledTimes(1);
+		expect(f.send.mock.calls[0]![0]).toMatchObject({
+			to: email,
+			subject: "Votre candidature pour Example sur Example Press a été approuvée",
+		});
+		expect(f.send.mock.calls[0]![0].text).toContain("rejoindre depuis la page d’adhésion");
+		expect(await f.repositories.membershipEmails.history()).toMatchObject([{ kind: "member.plan_approved", status: "accepted" }]);
+	});
+
 	it.each(["no consent", "withdrawn", "withdrawn and enabled again", "rejoined", "independent grant"])("suppresses the invitation for %s", async (scenario) => {
 		const f = fixture();
 		await scheduleWinBack(f, scenario !== "no consent");
@@ -150,6 +216,86 @@ describe("scheduled membership email", () => {
 		}
 		await runLifecycleDeliveries({ ...f, now: later(8) });
 		expect(f.send).not.toHaveBeenCalled();
+	});
+
+	describe("access-ending reminder", () => {
+		const live: SubscriptionRecord = {
+			id: "sub_live", email, verifiedCheckoutEmail: email, stripeCustomerId: "cus_live", ruleId: "plan",
+			ruleScopeType: "site", ruleScopeKey: "default", status: "active", currentPeriodEnd: later(10).toISOString(),
+			paidThrough: later(10).toISOString(), cancelAtPeriodEnd: true, endedAt: null,
+			createdAt: later(-20).toISOString(), updatedAt: now.toISOString(), interval: "month", currency: "gbp", priceUsd: 5,
+		};
+
+		function enabledConfig(f: ReturnType<typeof fixture>) {
+			f.config.membershipEmails.enabled["member.access_ending"] = true;
+			// Left at its nonzero default (3) on purpose: the renewal-retry grace
+			// (decision 9) must never leak into this reminder's date, because a
+			// subscription set to cancel at period end will never renew.
+			expect(f.config.subscriptionGraceDays).toBeGreaterThan(0);
+			return f;
+		}
+
+		async function scheduleAccessEnding(f: ReturnType<typeof fixture>, record: SubscriptionRecord = live) {
+			await f.repositories.subscriptions.upsert(record);
+			await queueSubscriptionLifecycle({
+				...f, record, snapshot: { customerId: record.stripeCustomerId } as StripeSubscriptionSnapshot,
+				trialEnding: false,
+			});
+		}
+
+		it("is off by default: nothing is scheduled even for a subscription set to cancel at period end", async () => {
+			const f = fixture();
+			await scheduleAccessEnding(f);
+			await runLifecycleDeliveries({ ...f, now: later(7) });
+			expect(f.send).not.toHaveBeenCalled();
+			expect((await f.repositories.lifecycleJobs.query()).items).toEqual([]);
+		});
+
+		it("sends once, accessEndingDays before access ends, with no Stripe call", async () => {
+			const f = enabledConfig(fixture());
+			const fetchSpy = vi.spyOn(globalThis, "fetch");
+			try {
+				await scheduleAccessEnding(f);
+				await scheduleAccessEnding(f); // Two webhooks scheduling the same cancellation queue it once.
+				await runLifecycleDeliveries({ ...f, now: later(6) });
+				expect(f.send).not.toHaveBeenCalled();
+				await Promise.all([runLifecycleDeliveries({ ...f, now: later(7) }), runLifecycleDeliveries({ ...f, now: later(7) })]);
+				await runLifecycleDeliveries({ ...f, now: later(8) });
+				expect(f.send).toHaveBeenCalledTimes(1);
+				expect(f.send.mock.calls[0]![0]).toMatchObject({ to: email, subject: "Your access to Example Press ends on 11 December 2026" });
+				expect(await f.repositories.membershipEmails.history()).toMatchObject([{ kind: "member.access_ending", status: "accepted" }]);
+			} finally {
+				expect(fetchSpy).not.toHaveBeenCalled();
+				fetchSpy.mockRestore();
+			}
+		});
+
+		it("is not sent if the reader resumes before the reminder is due", async () => {
+			const f = enabledConfig(fixture());
+			await scheduleAccessEnding(f);
+			await f.repositories.subscriptions.upsert({ ...live, cancelAtPeriodEnd: false, updatedAt: later(1).toISOString() });
+			await runLifecycleDeliveries({ ...f, now: later(8) });
+			expect(f.send).not.toHaveBeenCalled();
+			expect(await f.repositories.membershipEmails.history()).toMatchObject([{ kind: "member.access_ending", status: "skipped" }]);
+		});
+
+		it("is not sent if the subscription is cancelled outright (no scheduled end to remind about)", async () => {
+			const f = enabledConfig(fixture());
+			await scheduleAccessEnding(f);
+			await f.repositories.subscriptions.upsert({ ...live, status: "canceled", endedAt: later(1).toISOString(), updatedAt: later(1).toISOString() });
+			await runLifecycleDeliveries({ ...f, now: later(8) });
+			expect(f.send).not.toHaveBeenCalled();
+		});
+
+		it("is not sent if the cancellation date changes before the reminder is due", async () => {
+			const f = enabledConfig(fixture());
+			await scheduleAccessEnding(f);
+			await f.repositories.subscriptions.upsert({
+				...live, currentPeriodEnd: later(20).toISOString(), paidThrough: later(20).toISOString(), updatedAt: later(1).toISOString(),
+			});
+			await runLifecycleDeliveries({ ...f, now: later(8) });
+			expect(f.send).not.toHaveBeenCalled();
+		});
 	});
 
 	it("retries a known refusal once due and scrubs gift addresses and claim links from completed records", async () => {

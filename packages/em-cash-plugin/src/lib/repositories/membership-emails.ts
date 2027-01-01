@@ -51,8 +51,15 @@ interface MemberHistory { entries: MemberDelivery[]; erasedAt?: string }
 const memberHistoryKey = (memberId: string) => "emails:member-history:" + memberId;
 
 export interface MembershipEmailRepository {
-	template(kind: MembershipEmailKind): Promise<{ value: EmailTemplate; revision: string } | null>;
-	saveTemplate(kind: MembershipEmailKind, expectedRevision: string | null, template: EmailTemplate): Promise<boolean>;
+	/**
+	 * `locale` ("en" or omitted) reads the key a template was always stored
+	 * under, so an edit made before locale support existed is read back the
+	 * same way: "existing edits apply to English". Any other locale reads a
+	 * key of its own, so editing the French wording never touches the
+	 * English template.
+	 */
+	template(kind: MembershipEmailKind, locale?: string): Promise<{ value: EmailTemplate; revision: string } | null>;
+	saveTemplate(kind: MembershipEmailKind, expectedRevision: string | null, template: EmailTemplate, locale?: string): Promise<boolean>;
 	recordDelivery(entry: EmailDelivery, memberId?: string): Promise<void>;
 	memberHistory(memberId: string): Promise<MemberDelivery[]>;
 	clearMemberHistory(memberId: string, erasedAt: string): Promise<void>;
@@ -103,10 +110,14 @@ export function createMembershipEmailRepository(kv: KVAccess): MembershipEmailRe
 			...previous, entries: [entry, ...previous.entries].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 30),
 		});
 	}
+	// "en" keeps the original key, so a template saved before locale support
+	// existed is still found, and still means the English wording.
+	const templateKey = (kind: MembershipEmailKind, locale?: string) =>
+		!locale || locale === "en" ? TEMPLATE_PREFIX + kind : `${TEMPLATE_PREFIX}${kind}:${locale}`;
 	return {
-		template: (kind) => kv.getVersioned<EmailTemplate>(TEMPLATE_PREFIX + kind),
-		async saveTemplate(kind, expectedRevision, template) {
-			return (await kv.compareAndSet(TEMPLATE_PREFIX + kind, expectedRevision, template)).applied;
+		template: (kind, locale) => kv.getVersioned<EmailTemplate>(templateKey(kind, locale)),
+		async saveTemplate(kind, expectedRevision, template, locale) {
+			return (await kv.compareAndSet(templateKey(kind, locale), expectedRevision, template)).applied;
 		},
 		offerConsent: (email) => readOfferConsent(kv, email),
 		history: async () => (await kv.get<EmailDelivery[]>(HISTORY_KEY)) ?? [],

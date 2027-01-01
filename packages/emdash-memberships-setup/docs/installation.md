@@ -1,7 +1,7 @@
-Install Memberships 0.6.2 on EmDash 1.8.0. Use Node.js 22.16+ for Astro 6 or 22.23.4+ for Astro 7. This guide needs no permissions. The npm package handles payments and access.
+Install Memberships 0.7.0 on EmDash 1.8.0. Use Node.js 22.16+ for Astro 6 or 22.23.4+ for Astro 7. This guide needs no permissions. The npm package handles payments and access.
 
 ```bash
-pnpm add --save-exact @simplethingsltd/emdash-memberships@0.6.2
+pnpm add --save-exact @simplethingsltd/emdash-memberships@0.7.0
 ```
 
 1. Register `emCashPlugin()` in the `plugins` array passed to `emdash()` in `astro.config.mjs`. Set `PUBLIC_SITE_URL` to your public origin. Configure a verified email sender. Local `astro dev` prints sign-in links in the terminal.

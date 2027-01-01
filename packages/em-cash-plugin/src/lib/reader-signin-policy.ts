@@ -24,6 +24,13 @@ export const readerSignInOptions = z.object({
 	// Omission retains the original separate 15-minute address and one-minute client windows.
 	maxLinksPerEmailPerHour: z.number().int().positive().optional(),
 	maxLinksPerIpPerHour: z.number().int().positive().optional(),
+	/**
+	 * A third, independent bucket alongside the 15-minute and hourly address
+	 * limits: at most this many link requests per normalised address per
+	 * minute. Omission keeps the default of 1. 0 turns this bucket off,
+	 * leaving the other two in place.
+	 */
+	maxLinksPerEmailPerMinute: z.number().int().nonnegative().optional(),
 }).strict();
 
 export type ReaderSignInPolicy = z.output<typeof readerSignInOptions>;

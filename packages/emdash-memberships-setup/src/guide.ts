@@ -1,7 +1,7 @@
 import type { BlockResponse } from "@emdash-cms/blocks";
 
 export const SETUP_STEPS = [
-	"pnpm add --save-exact @simplethingsltd/emdash-memberships@0.6.2",
+	"pnpm add --save-exact @simplethingsltd/emdash-memberships@0.7.0",
 	"On EmDash 1.8.0, register emCashPlugin() in astro.config.mjs and use server output.",
 	"Set PUBLIC_SITE_URL to the site origin. Configure a verified email sender and keep STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET on the server. Test with Stripe in sandbox mode.",
 	"Send Stripe webhooks to /_emdash/api/plugins/em-cash/stripe-webhook.",

@@ -20,6 +20,7 @@ vi.mock("../payments/stripe-subscriptions.js", async (importOriginal) => {
 });
 
 import {
+	createCountedTestRepositories,
 	createTestConfig,
 	createTestContent,
 	createTestRepositories,
@@ -339,6 +340,105 @@ describe("membership webhook events", () => {
 
 		expect(result.status).toBe("disabled");
 		expect(stripeSubscriptionsMock.retrieveStripeSubscription).not.toHaveBeenCalled();
+	});
+});
+
+describe("signing a reader out when a webhook ends their membership outright", () => {
+	async function siteWithSession() {
+		const { repositories, storage, kv } = createCountedTestRepositories();
+		await repositories.rules.create(membershipRule);
+		const { token } = await repositories.sessions.create({
+			subjects: [{ subjectType: "user", subjectId: "stripe:cus_123" }],
+			expiresAt: null,
+		});
+		return { kv, repositories, storage, token };
+	}
+
+	function webhookWithKv(
+		repositories: ReturnType<typeof createCountedTestRepositories>["repositories"],
+		kv: ReturnType<typeof createCountedTestRepositories>["kv"],
+		eventType: string,
+		eventObject: Record<string, unknown>,
+		configOverrides: Partial<typeof config> = {},
+	) {
+		return handleStripeWebhookEvent({
+			repositories,
+			config: { ...config, ...configOverrides },
+			eventType,
+			sessionId: typeof eventObject.id === "string" ? eventObject.id : undefined,
+			eventObject,
+			resolveContent,
+			kv,
+		});
+	}
+
+	beforeEach(() => {
+		stripeSubscriptionsMock.retrieveStripeSubscription.mockResolvedValue(activeSnapshot());
+	});
+
+	it("is left alone by default, even for an outright cancellation", async () => {
+		const { kv, repositories, token } = await siteWithSession();
+		await webhookWithKv(repositories, kv, "customer.subscription.created", { id: "sub_123" });
+
+		stripeSubscriptionsMock.retrieveStripeSubscription.mockResolvedValue(
+			activeSnapshot({ status: "canceled", endedAt: "2026-11-12T00:00:00.000Z" }),
+		);
+		await webhookWithKv(repositories, kv, "customer.subscription.deleted", { id: "sub_123" });
+
+		expect(await repositories.sessions.get(token)).not.toBeNull();
+	});
+
+	it("revokes the session once the setting is on and the subscription ends outright", async () => {
+		const { kv, repositories, token } = await siteWithSession();
+		await webhookWithKv(repositories, kv, "customer.subscription.created", { id: "sub_123" });
+
+		stripeSubscriptionsMock.retrieveStripeSubscription.mockResolvedValue(
+			activeSnapshot({ status: "canceled", endedAt: "2026-11-12T00:00:00.000Z" }),
+		);
+		await webhookWithKv(repositories, kv, "customer.subscription.deleted", { id: "sub_123" }, { signOutEndedSubscriptions: true });
+
+		expect(await repositories.sessions.get(token)).toBeNull();
+	});
+
+	it("does not revoke a merely scheduled cancellation", async () => {
+		const { kv, repositories, token } = await siteWithSession();
+		await webhookWithKv(repositories, kv, "customer.subscription.created", { id: "sub_123" });
+
+		stripeSubscriptionsMock.retrieveStripeSubscription.mockResolvedValue(
+			activeSnapshot({ cancelAtPeriodEnd: true }),
+		);
+		await webhookWithKv(repositories, kv, "customer.subscription.updated", { id: "sub_123" }, { signOutEndedSubscriptions: true });
+
+		expect(await repositories.sessions.get(token)).not.toBeNull();
+	});
+
+	it("does not revoke a payment that is only past due, within grace", async () => {
+		const { kv, repositories, token } = await siteWithSession();
+		await webhookWithKv(repositories, kv, "customer.subscription.created", { id: "sub_123" });
+
+		stripeSubscriptionsMock.retrieveStripeSubscription.mockResolvedValue(
+			activeSnapshot({ status: "past_due", latestInvoicePaid: false }),
+		);
+		await webhookWithKv(repositories, kv, "customer.subscription.updated", { id: "sub_123" }, { signOutEndedSubscriptions: true });
+
+		expect(await repositories.sessions.get(token)).not.toBeNull();
+	});
+
+	it("is idempotent: a repeated or out-of-order webhook for the same ending signs out and records it once", async () => {
+		const { kv, repositories, storage, token } = await siteWithSession();
+		await webhookWithKv(repositories, kv, "customer.subscription.created", { id: "sub_123" });
+
+		stripeSubscriptionsMock.retrieveStripeSubscription.mockResolvedValue(
+			activeSnapshot({ status: "canceled", endedAt: "2026-11-12T00:00:00.000Z" }),
+		);
+		await webhookWithKv(repositories, kv, "customer.subscription.deleted", { id: "sub_123" }, { signOutEndedSubscriptions: true });
+		// Stripe redelivers the same event, and a late "updated" for the same
+		// ending arrives after it.
+		await webhookWithKv(repositories, kv, "customer.subscription.deleted", { id: "sub_123" }, { signOutEndedSubscriptions: true });
+		await webhookWithKv(repositories, kv, "customer.subscription.updated", { id: "sub_123" }, { signOutEndedSubscriptions: true });
+
+		expect(await repositories.sessions.get(token)).toBeNull();
+		expect((await storage.member_events.query({ where: { type: "member.signed_out" } })).items).toHaveLength(1);
 	});
 });
 

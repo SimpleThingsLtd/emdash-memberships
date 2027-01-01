@@ -4,7 +4,11 @@ No. You pay Stripe’s processing fees, hosting and email costs.
 
 ## What can I offer?
 
-Use Memberships 0.6.2 for recurring plans, one-off purchases, free accounts, metered reading and teams. You can offer trials, promotion codes and gifts, grant access yourself and import members from Restrict Content Pro. You can also enable x402 payments for individual articles.
+Use Memberships 0.7.0 for recurring plans, one-off purchases, free accounts, metered reading and teams. You can offer trials, promotion codes and gifts, grant access yourself and import members from Restrict Content Pro. You can also enable x402 payments for individual articles.
+
+## Can I review applications?
+
+Enable approval on a free plan. Readers see pending requests.
 
 ## What can a free member see?
 
@@ -16,7 +20,7 @@ Open **Memberships → Business → Signups by article** or the membership panel
 
 ## Where can I see the code?
 
-[Memberships 0.6.2 source and tests](https://github.com/SimpleThingsLtd/emdash-memberships/tree/memberships-v0.6.2) · [Report a bug](https://github.com/SimpleThingsLtd/emdash-memberships/issues)
+[Memberships 0.7.0 source and tests](https://github.com/SimpleThingsLtd/emdash-memberships/tree/memberships-v0.7.0) · [Report a bug](https://github.com/SimpleThingsLtd/emdash-memberships/issues)
 
 ## Can you help me set up or move a site?
 

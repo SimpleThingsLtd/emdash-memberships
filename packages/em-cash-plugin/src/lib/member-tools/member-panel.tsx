@@ -49,7 +49,11 @@ export function MemberPanel({ initialEmail = "" }: { initialEmail?: string }) {
 				{g.compTime && <> · {g.reason} · {g.grantedBy}</>}{" "}
 				{g.source === "grant" && g.status !== "revoked" && <button type="button" disabled={busy} onClick={() => {
 					if (window.confirm("Revoke this grant for " + history.email + "?")) void act({ action: "revoke", id: g.id });
-				}}>Revoke grant</button>}</p>)}
+				}}>Revoke grant</button>}{" "}
+				{g.source === "grant" && (g.status === "active" || g.status === "scheduled") && <button type="button" disabled={busy} onClick={() => {
+					if (window.confirm("Suspend this grant for " + history.email + "? It gives no access until resumed, but keeps its note and end date.")) void act({ action: "suspend", id: g.id });
+				}}>Suspend grant</button>}{" "}
+				{g.source === "grant" && g.status === "suspended" && <button type="button" disabled={busy} onClick={() => void act({ action: "resume", id: g.id })}>Resume grant</button>}</p>)}
 			{Object.keys(history.profile).length > 0 && <dl>{Object.entries(history.profile).map(([key, value]) => <React.Fragment key={key}><dt>{key}</dt><dd>{String(value)}</dd></React.Fragment>)}</dl>}
 			<h4>Recent email delivery</h4>
 			{history.deliveries.length ? <table><thead><tr><th>Time</th><th>Email</th><th>Result</th></tr></thead><tbody>

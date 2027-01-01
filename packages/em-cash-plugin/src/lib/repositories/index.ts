@@ -9,14 +9,24 @@ import type { LifecycleJob } from "./lifecycle-delivery.js";
 import type {
 	AnalyticsEventRecord,
 	EntitlementRecord,
+	MembershipRequestRecord,
 	ReaderRecord,
 	RuleRecord,
 	SubscriptionRecord,
 } from "../types.js";
 import {
+	createMcpAuditRepository,
+	type McpAuditRecord,
+	type McpAuditRepository,
+} from "./mcp-audit.js";
+import {
 	createAnalyticsRepository,
 	type AnalyticsRepository,
 } from "./analytics.js";
+import {
+	createMembershipRequestsRepository,
+	type MembershipRequestsRepository,
+} from "./membership-requests.js";
 import {
 	createEntitlementsRepository,
 	type EntitlementsRepository,
@@ -73,6 +83,10 @@ export interface EmCashRepositories {
 	planSeeds: PlanSeedsRepository;
 	/** Membership emails: one claim per email per occurrence, and recent sending problems, in KV. */
 	membershipEmails: MembershipEmailRepository;
+	/** Plans on request: readers' applications for a plan that needs approval. */
+	membershipRequests: MembershipRequestsRepository;
+	/** Native MCP tool call audit records (who, which tool, outcome, when). */
+	mcpAudit: McpAuditRepository;
 }
 
 export function createRepositories(input: {
@@ -88,6 +102,8 @@ export function createRepositories(input: {
 		analytics_events: StorageCollection<AnalyticsEventRecord>;
 		subscriptions: StorageCollection<SubscriptionRecord>;
 		import_chunks: StorageCollection<ImportChunkRecord>;
+		membership_requests?: StorageCollection<MembershipRequestRecord>;
+		mcp_audit_log?: StorageCollection<McpAuditRecord>;
 	};
 	kv: KVAccess;
 }): EmCashRepositories {
@@ -123,6 +139,52 @@ export function createRepositories(input: {
 		imports: createImportRepository({ kv: input.kv, chunks: input.storage.import_chunks }),
 		planSeeds: createPlanSeedsRepository(input.kv),
 		membershipEmails: createMembershipEmailRepository(input.kv),
+		membershipRequests: membershipRequestsRepository(input.storage.membership_requests),
+		// `site.ts`'s lighter theme-side context does not declare this
+		// collection (no MCP tools run there), so calling it falls back to a
+		// no-op rather than throwing.
+		mcpAudit: input.storage.mcp_audit_log
+			? createMcpAuditRepository(input.storage.mcp_audit_log)
+			: { record: async () => {}, listRecent: async () => [], pruneExpired: async () => 0 },
 	};
 	return repos;
+}
+
+/**
+ * Older hosts and test fixtures may omit the `membership_requests`
+ * collection. Without it, requests behave as if none exist: applying fails
+ * closed and every read is empty, rather than throwing on a missing table.
+ */
+function membershipRequestsRepository(
+	collection?: StorageCollection<MembershipRequestRecord>,
+): MembershipRequestsRepository {
+	if (!collection) {
+		return {
+			apply() {
+				throw new Error("Plan requests are not available on this host.");
+			},
+			async get() {
+				return null;
+			},
+			async getVersioned() {
+				return null;
+			},
+			async saveIfUnchanged() {
+				return false;
+			},
+			async listPendingForEmail() {
+				return [];
+			},
+			async findApproved() {
+				return null;
+			},
+			async listPending() {
+				return { items: [] };
+			},
+			async listIdsForEmail() {
+				return [];
+			},
+		};
+	}
+	return createMembershipRequestsRepository(collection);
 }

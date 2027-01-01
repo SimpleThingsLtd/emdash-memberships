@@ -1,6 +1,6 @@
 {
   "name": "@simplethingsltd/emdash-memberships",
-  "version": "0.6.2",
+  "version": "0.7.0",
   "description": "Memberships, paywalls and pay-per-article for EmDash sites: Stripe Billing, x402, and theme components.",
   "license": "MIT",
   "type": "module",
@@ -50,7 +50,8 @@
   },
   "bin": {
     "em-cash-members": "./bin/em-cash-members.mjs",
-    "em-cash-protected-search": "./bin/em-cash-protected-search.mjs"
+    "em-cash-protected-search": "./bin/em-cash-protected-search.mjs",
+    "emdash-memberships": "./bin/emdash-memberships.mjs"
   },
   "files": [
     "dist",

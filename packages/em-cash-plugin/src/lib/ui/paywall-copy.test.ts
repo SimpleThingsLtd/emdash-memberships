@@ -95,4 +95,41 @@ describe("buildPaywallCopy", () => {
 		expect(buildPaywallCopy(makeInput({ eyebrow: "" })).eyebrow).toBeNull();
 		expect(buildPaywallCopy(makeInput({ eyebrow: "   " })).eyebrow).toBeNull();
 	});
+
+	it("defaults to English when no locale is given, unchanged from before locale support existed", () => {
+		const withoutLocale = buildPaywallCopy(makeInput());
+		const withEnglish = buildPaywallCopy(makeInput({ locale: "en" }));
+		expect(withoutLocale).toEqual(withEnglish);
+	});
+
+	it("renders in French when asked", () => {
+		const copy = buildPaywallCopy(makeInput({ priceLabel: "2,00 €", locale: "fr" }));
+		expect(copy.eyebrow).toBe("Protégé par EmDash Memberships");
+		expect(copy.title).toBe("Continuer la lecture pour 2,00 €");
+		expect(copy.summary).toContain("premiers mots");
+		expect(copy.summary).toContain("2,00 €");
+	});
+
+	it("falls back to English for an unrecognised locale", () => {
+		const copy = buildPaywallCopy(makeInput({ locale: "xx" }));
+		expect(copy.title).toBe("Continue reading for $0.50");
+	});
+
+	it("translates the teaser-block singular and plural forms", () => {
+		const one = buildPaywallCopy(makeInput({ teaserBlocks: 1, locale: "de" }));
+		const many = buildPaywallCopy(makeInput({ teaserBlocks: 3, locale: "de" }));
+		expect(one.summary).toContain("bis zu 1 Abschnitt.");
+		expect(many.summary).toContain("bis zu 3 Abschnitte.");
+	});
+
+	it("translates the membership drip and trial wording", () => {
+		const drip = buildPaywallCopy(makeInput({ model: "subscription", dripDays: 5, locale: "es" }));
+		expect(drip.title).toBe("Este artículo se abre tras hacerse miembro");
+		expect(drip.summary).toContain("5 días");
+
+		const trial = buildPaywallCopy(
+			makeInput({ model: "subscription", trialDays: 7, locale: "it" }),
+		);
+		expect(trial.summary).toContain("7 giorni");
+	});
 });

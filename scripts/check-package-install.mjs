@@ -68,6 +68,13 @@ const REQUIRED_FILES = [
 	"bin/em-cash-protected-search.mjs",
 	"bin/em-cash-members.mjs",
 	"bin/lib/protected-search.mjs",
+	"bin/emdash-memberships.mjs",
+	"bin/lib/init.mjs",
+	"bin/lib/doctor.mjs",
+	"bin/templates/membership.astro",
+	"bin/templates/membership-checkout.ts",
+	"bin/templates/account.astro",
+	"bin/templates/article-slug.astro",
 ];
 // Names a stray file might have. Matched against the whole path.
 const FORBIDDEN = [/\.test\./, /\.spec\./, /\.map$/, /(^|\/)\.env/, /(^|\/)test-utils\./, /\.tsbuildinfo$/];
@@ -290,6 +297,16 @@ console.log(JSON.stringify({ shared, resolved, componentImports, verifier: typeo
 		check(help.status === 0 && /Usage: em-cash-protected-search/.test(help.stdout), "the bin runs (--help)");
 		const noConfig = spawnSync(binPath, ["local"], { cwd: site, encoding: "utf8" });
 		check(noConfig.status === 1 && /No search config/.test(noConfig.stderr), "the bin refuses to run without the site's search config");
+	}
+	const setupBinPath = path.join(site, "node_modules", ".bin", "emdash-memberships");
+	if (check(existsSync(setupBinPath), "the emdash-memberships bin is linked")) {
+		const help = spawnSync(setupBinPath, ["--help"], { cwd: site, encoding: "utf8" });
+		check(help.status === 0 && /Usage: emdash-memberships <command>/.test(help.stdout), "the bin runs (--help)");
+		const dryRun = spawnSync(setupBinPath, ["init", "--dry-run"], { cwd: site, encoding: "utf8" });
+		check(dryRun.status === 0 && dryRun.stdout.includes("src/pages/membership.astro"), "init --dry-run lists the scaffolded pages from the packed templates");
+		check(!existsSync(path.join(site, "src", "pages", "membership.astro")), "init --dry-run wrote nothing");
+		const doctorHelp = spawnSync(setupBinPath, ["doctor", "--help"], { cwd: site, encoding: "utf8" });
+		check(doctorHelp.status === 0 && /Usage: emdash-memberships doctor/.test(doctorHelp.stdout), "doctor --help runs from the packed, installed bin");
 	}
 
 	const store = readdirSync(path.join(site, "node_modules", ".pnpm"));

@@ -5,7 +5,7 @@ import { effectiveStripeConfig } from "../services/stripe-connection.js";
 import { emailKeyFromMemberSubjectId } from "../email.js";
 import { sha256Hex } from "../rate-limit.js";
 import type { EmCashRepositories } from "../repositories/index.js";
-import { grantMembership, revokeGrant } from "../services/grants.js";
+import { grantMembership, resumeGrant, revokeGrant, suspendGrant } from "../services/grants.js";
 import { currentSession } from "../services/reader-session.js";
 import { bulkGrants, bulkInput } from "./bulk-grants.js";
 import { requireAdministrator, type MemberToolsContext } from "./context.js";
@@ -32,6 +32,8 @@ const adminInput = z.discriminatedUnion("action", [
 	z.object({ action: z.literal("comp-time"), email, plan: z.string().min(1).max(128), days: z.number().int().min(1).max(3650), reason: z.string().trim().min(1).max(500), operation: z.string().trim().min(1).max(128) }),
 	z.object({ action: z.literal("grant"), email, plan: z.string().min(1).max(128), endsOn: z.string().max(35).optional(), note: z.string().max(500).optional(), operation }),
 	z.object({ action: z.literal("revoke"), email, id: z.string().min(1).max(256) }),
+	z.object({ action: z.literal("suspend"), email, id: z.string().min(1).max(256) }),
+	z.object({ action: z.literal("resume"), email, id: z.string().min(1).max(256) }),
 	z.object({ action: z.literal("signout"), email, operation }),
 	z.object({ action: z.literal("erase"), email, confirmation: email, operation }),
 	z.object({ action: z.literal("settings") }),
@@ -125,6 +127,15 @@ async function operatorAction(ctx: Context, repos: EmCashRepositories, input: z.
 			const result = await revokeGrant({ repositories: repos, id: input.id, actor });
 			if (!result.ok && grant.status !== "revoked") throw new PluginRouteError("CONFLICT", result.error, 409);
 			return { revoked: true };
+		}
+		if (input.action === "suspend" || input.action === "resume") {
+			const grant = await repos.entitlements.get(input.id);
+			if (!grant || emailKeyFromMemberSubjectId(grant.subjectId) !== mailbox) throw new PluginRouteError("NOT_FOUND", "Grant not found for this member.", 404);
+			const result = input.action === "suspend"
+				? await suspendGrant({ repositories: repos, id: input.id, actor })
+				: await resumeGrant({ repositories: repos, id: input.id, actor });
+			if (!result.ok) throw new PluginRouteError("CONFLICT", result.error, 409);
+			return { [input.action === "suspend" ? "suspended" : "resumed"]: true };
 		}
 		return runMemberCommand(ctx.kv, mailbox, actor, input, async (startedAt) => {
 			if (input.action === "grant") {

@@ -4,7 +4,7 @@ import { emailKeyFromMemberSubjectId, memberSubjectId, normalizeEmail } from "..
 import { sha256Hex } from "../rate-limit.js";
 import type { EmCashRepositories } from "../repositories/index.js";
 import { isActiveEntitlement } from "../repositories/entitlements.js";
-import { isSubscriptionRule } from "../subscription-plans.js";
+import { isMembershipRule } from "../subscription-plans.js";
 import {
 	DAY_PASS_CONTENT_ID,
 	GRANT_PAYMENT_REF_PREFIX,
@@ -95,7 +95,7 @@ export async function findLiveGrant(input: {
 }
 
 export type GrantResult =
-	| { ok: true; record: EntitlementRecord; updated: boolean }
+	| { ok: true; record: EntitlementRecord; updated: boolean; revived?: boolean }
 	| { ok: false; error: string };
 
 /**
@@ -137,7 +137,7 @@ async function writeGrant(input: {
 		typeof input.ruleId === "string" && input.ruleId
 			? await input.repositories.rules.get(input.ruleId)
 			: null;
-	if (!rule || rule.requiredPlanId || !isSubscriptionRule(rule)) return { ok: false, error: GRANT_RULE_INVALID };
+	if (!rule || rule.requiredPlanId || !isMembershipRule(rule)) return { ok: false, error: GRANT_RULE_INVALID };
 	const end = parseGrantEnd(input.endsOn, now);
 	const entitlements = input.repositories.entitlements;
 	const importBatchId = input.importBatchId;
@@ -165,7 +165,7 @@ async function writeGrant(input: {
 	const shared = {
 		ruleScopeType: rule.scopeType,
 		ruleScopeKey: rule.scopeKey,
-		ruleModel: "subscription" as const,
+		ruleModel: rule.model,
 		ruleId: rule.id,
 		expiresAt: end.expiresAt,
 		note: note || null,
@@ -223,9 +223,19 @@ async function writeGrant(input: {
 	if (input.distinct) return raced.subjectId === subjectId && raced.ruleId === rule.id
 		? { ok: true, record: raced, updated: false } : { ok: false, error: GRANT_CHANGED };
 	if (raced.importBatchId) return { ok: false, error: GRANT_CHANGED };
-	const updated: EntitlementRecord = { ...raced, ...shared };
+	// The fixed ID already names a record, but it is not live: most often a
+	// grant the member revoked themselves by leaving (`leaveFreePlan`), now
+	// rejoined under the same deterministic ID. Reviving it (rather than
+	// spreading `shared`, which carries no `status`, over the stale
+	// `"revoked"` row) is what lets a reader rejoin a free plan they left.
+	// A merely suspended grant (an administrator's action) is left exactly
+	// as it is: suspension must not be something a reader can undo by rejoining.
+	const revived = raced.status === "revoked";
+	const updated: EntitlementRecord = revived
+		? { ...raced, ...shared, status: "active", suspendedAt: null, suspendedBy: null }
+		: { ...raced, ...shared };
 	await input.repositories.entitlements.put(updated);
-	return { ok: true, record: updated, updated: true };
+	return { ok: true, record: updated, updated: true, ...(revived ? { revived: true } : {}) };
 }
 
 export async function grantMembership(input: Parameters<typeof writeGrant>[0]): Promise<GrantResult> {
@@ -270,6 +280,69 @@ export async function revokeGrant(input: {
 	return { ok: true, record: revoked };
 }
 
+export const SUSPEND_NOT_A_GRANT =
+	"Only a complimentary or free grant can be suspended here. A paid purchase is cancelled in Stripe.";
+export const SUSPEND_ALREADY = "That grant is already suspended.";
+export const RESUME_NOT_SUSPENDED = "That grant is not suspended.";
+const SUSPEND_CHANGED = "The grant changed. Try again.";
+
+/**
+ * Suspends a complimentary or free grant without losing its note, end date
+ * or history: a paused state distinct from revoking it. A suspended grant
+ * gives no access (`isActiveEntitlement` checks `suspendedAt`). Idempotent
+ * under a double click or a race: a second caller that finds it already
+ * suspended is told so rather than erroring.
+ */
+export async function suspendGrant(input: {
+	repositories: EmCashRepositories;
+	id: unknown;
+	actor?: string | null;
+	now?: Date;
+}): Promise<{ ok: true; record: EntitlementRecord; already: boolean } | { ok: false; error: string }> {
+	const stored =
+		typeof input.id === "string" && input.id
+			? await input.repositories.entitlements.getVersioned(input.id)
+			: null;
+	if (!stored || !isGrant(stored.record)) return { ok: false, error: SUSPEND_NOT_A_GRANT };
+	const { record, revision } = stored;
+	if (record.status === "revoked") return { ok: false, error: REVOKE_ALREADY };
+	if (record.suspendedAt) return { ok: true, record, already: true };
+	const now = input.now ?? new Date();
+	const nowIso = now.toISOString();
+	const suspended: EntitlementRecord = { ...record, suspendedAt: nowIso, suspendedBy: input.actor ?? null };
+	if (!(await input.repositories.entitlements.saveIfUnchanged(suspended, revision))) return { ok: false, error: SUSPEND_CHANGED };
+	const email = emailKeyFromMemberSubjectId(record.subjectId);
+	if (email) await input.repositories.refreshMemberPlans(email, { baseline: true });
+	await input.repositories.memberEvent({ type: "member.suspended", email, actor: input.actor,
+		resource: suspended.id, occurrence: suspended.id + "/" + nowIso, at: nowIso });
+	return { ok: true, record: suspended, already: false };
+}
+
+/** Resumes a suspended grant. Its note, end date and history are untouched. */
+export async function resumeGrant(input: {
+	repositories: EmCashRepositories;
+	id: unknown;
+	actor?: string | null;
+	now?: Date;
+}): Promise<{ ok: true; record: EntitlementRecord; already: boolean } | { ok: false; error: string }> {
+	const stored =
+		typeof input.id === "string" && input.id
+			? await input.repositories.entitlements.getVersioned(input.id)
+			: null;
+	if (!stored || !isGrant(stored.record)) return { ok: false, error: SUSPEND_NOT_A_GRANT };
+	const { record, revision } = stored;
+	if (record.status === "revoked") return { ok: false, error: REVOKE_ALREADY };
+	if (!record.suspendedAt) return { ok: true, record, already: true };
+	const now = input.now ?? new Date();
+	const resumed: EntitlementRecord = { ...record, suspendedAt: null, suspendedBy: null };
+	if (!(await input.repositories.entitlements.saveIfUnchanged(resumed, revision))) return { ok: false, error: SUSPEND_CHANGED };
+	const email = emailKeyFromMemberSubjectId(record.subjectId);
+	if (email) await input.repositories.refreshMemberPlans(email, { baseline: true });
+	await input.repositories.memberEvent({ type: "member.resumed", email, actor: input.actor,
+		resource: resumed.id, occurrence: resumed.id + "/" + now.toISOString(), at: now.toISOString() });
+	return { ok: true, record: resumed, already: false };
+}
+
 /** A grant as the owner's Members page shows it. The email is the point. */
 export interface GrantRow {
 	id: string;
@@ -278,7 +351,7 @@ export interface GrantRow {
 	scopeType: EntitlementRecord["ruleScopeType"] | null;
 	scopeKey: string | null;
 	expiresAt: string | null;
-	status: "active" | "scheduled" | "ended" | "revoked";
+	status: "active" | "scheduled" | "ended" | "revoked" | "suspended";
 	startsAt?: string;
 	grantedBy?: string | null;
 	note: string | null;
@@ -297,11 +370,13 @@ export function toGrantRow(entitlement: EntitlementRecord, nowIso: string): Gran
 		status:
 			entitlement.status === "revoked"
 				? "revoked"
-				: isLiveGrant(entitlement, nowIso)
-					? "active"
-					: entitlement.status === "active" && entitlement.startsAt && entitlement.startsAt > nowIso
-						? "scheduled"
-						: "ended",
+				: entitlement.suspendedAt
+					? "suspended"
+					: isLiveGrant(entitlement, nowIso)
+						? "active"
+						: entitlement.status === "active" && entitlement.startsAt && entitlement.startsAt > nowIso
+							? "scheduled"
+							: "ended",
 		note: entitlement.note ?? null,
 		createdAt: entitlement.createdAt,
 	};

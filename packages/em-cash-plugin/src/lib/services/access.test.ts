@@ -24,6 +24,35 @@ vi.mock("../payments/x402.js", () => ({
 	settleX402Payment: x402Mock.settleX402Payment,
 }));
 
+/**
+ * Translation-group fallback reads `ec_<collection>` directly; see
+ * content-translations.test.ts. `rawDbQueries` counts every `execute()` on
+ * this fake, because this round trip happens entirely outside
+ * `createCountedTestRepositories`'s `rules.query` count: the two counters
+ * together, not `rules.query` alone, are the fallback's real query cost.
+ */
+const translationRows = vi.hoisted(() => ({ value: [] as Array<{ slug: string | null }> }));
+const rawDbQueries = vi.hoisted(() => ({ count: 0 }));
+vi.mock("emdash/runtime", () => ({
+	getDb: async () => ({
+		withTables: () => ({
+			dynamic: { table: (name: string) => ({ as: () => ({ __table: name }) }) },
+			selectFrom: () => {
+				const builder = {
+					select: () => builder,
+					where: () => builder,
+					limit: () => builder,
+					execute: async () => {
+						rawDbQueries.count += 1;
+						return translationRows.value;
+					},
+				};
+				return builder;
+			},
+		}),
+	}),
+}));
+
 import { resolveAccess } from "./access.js";
 
 const ACTIVE_FUTURE_EXPIRY = "2099-04-07T00:00:00.000Z";
@@ -335,6 +364,325 @@ describe("resolveAccess", () => {
 		if (!third.allowed) {
 			expect(third.reason).toBe("preview");
 		}
+	});
+
+	describe("metered-free, opted into counting a verified reader by email", () => {
+		async function repositoriesForMeterTest(meterByVerifiedReader: boolean) {
+			const repositories = createTestRepositories();
+			await repositories.rules.create({
+				id: "metered-posts",
+				scopeType: "collection",
+				scopeKey: "posts",
+				model: "metered-free",
+				priceUsd: 0.01,
+				previewMode: "truncate",
+				previewWords: 150,
+				ttlHours: null,
+				freeCount: 2,
+				windowDays: 7,
+				meterByVerifiedReader,
+				createdAt: "2026-04-06T00:00:00.000Z",
+				updatedAt: "2026-04-06T00:00:00.000Z",
+			});
+			return repositories;
+		}
+
+		async function read(repositories: ReturnType<typeof createTestRepositories>, config: ReturnType<typeof createTestConfig>, path: string, cookies: string, now?: Date) {
+			return resolveAccess({
+				repositories,
+				config,
+				content: createTestContent({ contentId: `posts/${path}`, slug: path, url: `http://localhost:4321/posts/${path}` }),
+				request: new Request(`http://localhost:4321/posts/${path}`, { headers: { cookie: cookies } }),
+				requestKind: "browser",
+				...(now ? { now } : {}),
+			});
+		}
+
+		it("off by default: a signed-in reader is still metered by cookie alone", async () => {
+			const repositories = await repositoriesForMeterTest(false);
+			const config = createTestConfig({ demoProtectedContentIds: [] });
+			const { token } = await repositories.sessions.create({
+				subjects: [{ subjectType: "member", subjectId: "member:reader@example.test" }], expiresAt: null,
+			});
+			const signedIn = `${EM_CASH_SESSION_COOKIE}=${token}`;
+
+			await read(repositories, config, "one", `${EM_CASH_READER_COOKIE}=cookie-a; ${signedIn}`);
+			await read(repositories, config, "two", `${EM_CASH_READER_COOKIE}=cookie-a; ${signedIn}`);
+			const usedUp = await read(repositories, config, "three", `${EM_CASH_READER_COOKIE}=cookie-a; ${signedIn}`);
+			expect(usedUp.allowed).toBe(false);
+
+			// A fresh cookie resets the allowance, exactly as before this feature,
+			// because the rule never opted into verified metering.
+			const freshCookie = await read(repositories, config, "four", `${EM_CASH_READER_COOKIE}=cookie-b; ${signedIn}`);
+			expect(freshCookie.allowed).toBe(true);
+		});
+
+		it("carries over reads counted before sign-in, and clearing cookies does not refresh the allowance", async () => {
+			const repositories = await repositoriesForMeterTest(true);
+			const config = createTestConfig({ demoProtectedContentIds: [] });
+			const anonymousCookie = `${EM_CASH_READER_COOKIE}=cookie-a`;
+
+			// Used up the free allowance before signing in.
+			await read(repositories, config, "one", anonymousCookie);
+			await read(repositories, config, "two", anonymousCookie);
+			const beforeSignIn = await read(repositories, config, "three", anonymousCookie);
+			expect(beforeSignIn.allowed).toBe(false);
+
+			const { token } = await repositories.sessions.create({
+				subjects: [{ subjectType: "member", subjectId: "member:reader@example.test" }], expiresAt: null,
+			});
+			const signedIn = `${anonymousCookie}; ${EM_CASH_SESSION_COOKIE}=${token}`;
+
+			// Signing in does not grant a fresh allowance: the pre-sign-in reads
+			// carry over, so a new piece of content is still refused.
+			const justSignedIn = await read(repositories, config, "four", signedIn);
+			expect(justSignedIn.allowed).toBe(false);
+
+			// Clearing cookies (a new reader cookie) while still signed in does
+			// not reset it either: the email key already holds the full history.
+			const clearedCookies = `${EM_CASH_READER_COOKIE}=cookie-b; ${EM_CASH_SESSION_COOKIE}=${token}`;
+			const afterClearingCookies = await read(repositories, config, "five", clearedCookies);
+			expect(afterClearingCookies.allowed).toBe(false);
+
+			// Signing out (dropping the session cookie) falls back to the cookie
+			// counter, which this feature kept in sync throughout, so it still
+			// shows the full history rather than a loophole-fresh allowance.
+			const signedOut = await read(repositories, config, "six", anonymousCookie);
+			expect(signedOut.allowed).toBe(false);
+		});
+
+		it("still grants an anonymous reader's normal allowance when nobody is signed in", async () => {
+			const repositories = await repositoriesForMeterTest(true);
+			const config = createTestConfig({ demoProtectedContentIds: [] });
+			const anonymousCookie = `${EM_CASH_READER_COOKIE}=cookie-a`;
+
+			const first = await read(repositories, config, "one", anonymousCookie);
+			const second = await read(repositories, config, "two", anonymousCookie);
+			const third = await read(repositories, config, "three", anonymousCookie);
+			expect(first.allowed).toBe(true);
+			expect(second.allowed).toBe(true);
+			expect(third.allowed).toBe(false);
+		});
+
+		it("does not carry a shared browser's old anonymous reads into a different reader's first sign-in", async () => {
+			const repositories = await repositoriesForMeterTest(true);
+			const config = createTestConfig({ demoProtectedContentIds: [] });
+			const sharedCookie = `${EM_CASH_READER_COOKIE}=shared-cookie`;
+			const readerAReadsAt = new Date("2026-05-01T09:00:00.000Z");
+
+			// Reader A exhausts the free allowance on a shared/public browser.
+			await read(repositories, config, "a-one", sharedCookie, readerAReadsAt);
+			const aExhausted = await read(repositories, config, "a-two", sharedCookie, readerAReadsAt);
+			expect(aExhausted.allowed).toBe(true);
+			const aRefused = await read(repositories, config, "a-three", sharedCookie, readerAReadsAt);
+			expect(aRefused.allowed).toBe(false);
+
+			// A different reader, B, signs in on that same browser over an hour
+			// later — long after this feature's carry-over window — for their
+			// own first-ever read.
+			const { token } = await repositories.sessions.create({
+				subjects: [{ subjectType: "member", subjectId: "member:reader-b@example.test" }], expiresAt: null,
+			});
+			const bSignedIn = `${sharedCookie}; ${EM_CASH_SESSION_COOKIE}=${token}`;
+			const bReadsAt = new Date("2026-05-01T10:00:00.000Z");
+
+			const bFirstRead = await read(repositories, config, "b-one", bSignedIn, bReadsAt);
+			expect(bFirstRead.allowed).toBe(true);
+
+			// B's allowance (now under their own email key) also isn't exhausted
+			// by A's stale reads on a brand-new, cookie-clean device.
+			const cleanDeviceCookie = `${EM_CASH_READER_COOKIE}=cookie-clean; ${EM_CASH_SESSION_COOKIE}=${token}`;
+			const bSecondRead = await read(repositories, config, "b-two", cleanDeviceCookie, bReadsAt);
+			expect(bSecondRead.allowed).toBe(true);
+		});
+
+		it("still carries over reads counted moments before sign-in, within the carry-over window", async () => {
+			const repositories = await repositoriesForMeterTest(true);
+			const config = createTestConfig({ demoProtectedContentIds: [] });
+			const anonymousCookie = `${EM_CASH_READER_COOKIE}=cookie-a`;
+			const readAt = new Date("2026-05-01T09:00:00.000Z");
+
+			await read(repositories, config, "one", anonymousCookie, readAt);
+			await read(repositories, config, "two", anonymousCookie, readAt);
+			const exhausted = await read(repositories, config, "three", anonymousCookie, readAt);
+			expect(exhausted.allowed).toBe(false);
+
+			const { token } = await repositories.sessions.create({
+				subjects: [{ subjectType: "member", subjectId: "member:reader@example.test" }], expiresAt: null,
+			});
+			const signedIn = `${anonymousCookie}; ${EM_CASH_SESSION_COOKIE}=${token}`;
+			// Signs in five minutes later, well inside the carry-over window, so
+			// the reads above still count against the newly-proved email.
+			const signedInAt = new Date(readAt.getTime() + 5 * 60 * 1000);
+
+			const justSignedIn = await read(repositories, config, "four", signedIn, signedInAt);
+			expect(justSignedIn.allowed).toBe(false);
+		});
+	});
+
+	describe("direct protection following a translation group", () => {
+		const translationGroup = "group-1";
+		const english = () => createTestContent({
+			entryId: "entry-en", slug: "hello-world", contentId: "posts/hello-world",
+			url: "http://localhost:4321/posts/hello-world", translationGroup,
+		});
+		const french = () => createTestContent({
+			entryId: "entry-fr", slug: "bonjour", contentId: "posts/bonjour",
+			url: "http://localhost:4321/posts/bonjour", translationGroup,
+		});
+
+		it("gates a translation with no rule of its own by its sibling's direct rule", async () => {
+			translationRows.value = [{ slug: "hello-world" }];
+			const repositories = createTestRepositories();
+			const config = createTestConfig({ demoProtectedContentIds: [] });
+			await repositories.rules.create({
+				id: "en-rule", scopeType: "content", scopeKey: "posts/hello-world", model: "per-article",
+				priceUsd: 0.05, previewMode: "truncate", previewWords: 150, ttlHours: null, freeCount: null, windowDays: null,
+				createdAt: "2026-04-06T00:00:00.000Z", updatedAt: "2026-04-06T00:00:00.000Z",
+			});
+
+			const decision = await resolveAccess({
+				repositories, config, content: french(),
+				request: new Request("http://localhost:4321/posts/bonjour"),
+				requestKind: "browser",
+			});
+
+			expect(decision.allowed).toBe(false);
+			expect(decision.rule?.scopeKey).toBe("posts/hello-world");
+		});
+
+		it("lets a purchase on the translation that owns the rule open a sibling with no rule of its own", async () => {
+			translationRows.value = [{ slug: "hello-world" }];
+			const repositories = createTestRepositories();
+			const config = createTestConfig({ demoProtectedContentIds: [] });
+			await repositories.rules.create({
+				id: "en-rule", scopeType: "content", scopeKey: "posts/hello-world", model: "per-article",
+				priceUsd: 0.05, previewMode: "truncate", previewWords: 150, ttlHours: null, freeCount: null, windowDays: null,
+				createdAt: "2026-04-06T00:00:00.000Z", updatedAt: "2026-04-06T00:00:00.000Z",
+			});
+			const { token } = await repositories.sessions.create({
+				subjects: [{ subjectType: "wallet", subjectId: "0xpayer" }], expiresAt: null,
+			});
+			await repositories.entitlements.create({
+				subjectType: "wallet", subjectId: "0xpayer",
+				// Bought while reading the English article, which owns the rule.
+				contentId: "posts/hello-world",
+				ruleScopeType: "content", ruleScopeKey: "posts/hello-world", ruleModel: "per-article",
+				accessType: "single", source: "x402", status: "active", amountUsd: 0.05,
+				paymentRef: "settlement-1", createdAt: "2026-04-06T00:00:00.000Z", expiresAt: null,
+			});
+			const request = new Request("http://localhost:4321/posts/bonjour", {
+				headers: { cookie: `${EM_CASH_SESSION_COOKIE}=${token}` },
+			});
+
+			const decision = await resolveAccess({ repositories, config, content: french(), request, requestKind: "browser" });
+
+			expect(decision.allowed).toBe(true);
+			if (decision.allowed) expect(decision.reason).toBe("entitlement_exact");
+		});
+
+		it("an explicit rule on a translation still wins over its sibling's", async () => {
+			const repositories = createTestRepositories();
+			const config = createTestConfig({ demoProtectedContentIds: [] });
+			await repositories.rules.create({
+				id: "en-rule", scopeType: "content", scopeKey: "posts/hello-world", model: "per-article",
+				priceUsd: 0.05, previewMode: "truncate", previewWords: 150, ttlHours: null, freeCount: null, windowDays: null,
+				createdAt: "2026-04-06T00:00:00.000Z", updatedAt: "2026-04-06T00:00:00.000Z",
+			});
+			await repositories.rules.create({
+				id: "fr-rule", scopeType: "content", scopeKey: "posts/bonjour", model: "per-article",
+				priceUsd: 0.09, previewMode: "truncate", previewWords: 150, ttlHours: null, freeCount: null, windowDays: null,
+				createdAt: "2026-04-06T00:00:00.000Z", updatedAt: "2026-04-06T00:00:00.000Z",
+			});
+			const { token } = await repositories.sessions.create({
+				subjects: [{ subjectType: "wallet", subjectId: "0xpayer" }], expiresAt: null,
+			});
+			// Bought on English only; French has its own explicit rule, so it is
+			// never asked to fall back and this purchase does not cover it.
+			await repositories.entitlements.create({
+				subjectType: "wallet", subjectId: "0xpayer", contentId: "posts/hello-world",
+				ruleScopeType: "content", ruleScopeKey: "posts/hello-world", ruleModel: "per-article",
+				accessType: "single", source: "x402", status: "active", amountUsd: 0.05,
+				paymentRef: "settlement-1", createdAt: "2026-04-06T00:00:00.000Z", expiresAt: null,
+			});
+			const request = new Request("http://localhost:4321/posts/bonjour", {
+				headers: { cookie: `${EM_CASH_SESSION_COOKIE}=${token}` },
+			});
+
+			const decision = await resolveAccess({ repositories, config, content: french(), request, requestKind: "browser" });
+
+			expect(decision.allowed).toBe(false);
+			expect(decision.rule?.scopeKey).toBe("posts/bonjour");
+			expect(decision.rule?.priceUsd).toBe(0.09);
+		});
+
+		it("costs no extra round trip on a site with no i18n, and two bounded extra round trips when it falls back", async () => {
+			const { repositories, counter } = createCountedTestRepositories();
+			await repositories.rules.create({
+				id: "collection-rule", scopeType: "collection", scopeKey: "posts", model: "per-article",
+				priceUsd: 0.05, previewMode: "truncate", previewWords: 150, ttlHours: null, freeCount: null, windowDays: null,
+				createdAt: "2026-04-06T00:00:00.000Z", updatedAt: "2026-04-06T00:00:00.000Z",
+			});
+
+			counter.reset();
+			rawDbQueries.count = 0;
+			await resolveAccess({
+				repositories, config: createTestConfig({ demoProtectedContentIds: [] }),
+				content: createTestContent({
+					entryId: "entry-fr", slug: "bonjour", contentId: "posts/bonjour",
+					url: "http://localhost:4321/posts/bonjour", translationGroup: "entry-fr",
+				}),
+				request: new Request("http://localhost:4321/posts/bonjour"), requestKind: "browser",
+			});
+			const withoutI18n = counter.byCall["rules.query"] ?? 0;
+			expect(rawDbQueries.count).toBe(0);
+
+			// A real sibling translation exists, so the batched lookup for its
+			// direct rule actually runs (and finds nothing, here).
+			translationRows.value = [{ slug: "hello-world" }];
+			counter.reset();
+			rawDbQueries.count = 0;
+			await resolveAccess({
+				repositories, config: createTestConfig({ demoProtectedContentIds: [] }),
+				content: createTestContent({
+					entryId: "entry-fr", slug: "bonjour", contentId: "posts/bonjour",
+					url: "http://localhost:4321/posts/bonjour", translationGroup: "group-1",
+				}),
+				request: new Request("http://localhost:4321/posts/bonjour"), requestKind: "browser",
+			});
+			// Two extra round trips when the fallback actually runs: the raw
+			// `ec_<collection>` sibling lookup (outside the counted storage
+			// layer, so only `rawDbQueries` sees it, not `counter`) and the
+			// batched `rules.query` lookup for a sibling's direct rule (empty
+			// here). Counting `rules.query` alone, as this test used to,
+			// understates the true cost by one round trip; see
+			// docs/MEMBERSHIPS_0_7_CONTENT.md.
+			expect(rawDbQueries.count).toBe(1);
+			expect(counter.byCall["rules.query"]).toBe(withoutI18n + 1);
+		});
+
+		it("a site with no i18n (translationGroup equals the entry's own id) behaves exactly as before", async () => {
+			const repositories = createTestRepositories();
+			const config = createTestConfig({ demoProtectedContentIds: [] });
+			await repositories.rules.create({
+				id: "en-rule", scopeType: "content", scopeKey: "posts/hello-world", model: "per-article",
+				priceUsd: 0.05, previewMode: "truncate", previewWords: 150, ttlHours: null, freeCount: null, windowDays: null,
+				createdAt: "2026-04-06T00:00:00.000Z", updatedAt: "2026-04-06T00:00:00.000Z",
+			});
+
+			const decision = await resolveAccess({
+				repositories, config,
+				content: createTestContent({
+					entryId: "entry-fr", slug: "bonjour", contentId: "posts/bonjour",
+					url: "http://localhost:4321/posts/bonjour", translationGroup: "entry-fr",
+				}),
+				request: new Request("http://localhost:4321/posts/bonjour"),
+				requestKind: "browser",
+			});
+
+			expect(decision.allowed).toBe(true);
+			expect(decision.reason).toBe("unprotected");
+		});
 	});
 
 	it("returns payment required for unpaid programmatic requests", async () => {

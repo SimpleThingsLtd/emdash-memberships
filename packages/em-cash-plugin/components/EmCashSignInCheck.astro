@@ -1,9 +1,22 @@
 ---
-import { signInChallengeSiteKey } from "../dist/site.js";
+import { readerDefaultLocale, readerMessages, resolveReaderLocale, signInChallengeSiteKey } from "../dist/site.js";
+
+interface Props {
+	/** Overrides the reader's locale. See `EmCashPaywall`'s `locale` prop. */
+	locale?: string;
+}
+
+const { locale: localeOverride } = Astro.props;
+const locale = resolveReaderLocale({
+	override: localeOverride,
+	astroLocale: Astro.currentLocale,
+	siteDefaultLocale: readerDefaultLocale(),
+});
+const t = readerMessages(locale).signInCheck;
 const key = await signInChallengeSiteKey();
 ---
 <div hidden aria-hidden="true">
-	<label>Website <input type="text" name="website" tabindex="-1" autocomplete="off" /></label>
+	<label>{t.websiteLabel} <input type="text" name="website" tabindex="-1" autocomplete="off" /></label>
 </div>
 {key && <div class="cf-turnstile" data-em-cash-human-check data-sitekey={key} data-action="membership-signin"></div>}
 <script>

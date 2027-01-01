@@ -32,9 +32,12 @@ import { isCheckoutSessionId, isValidCollectionSlug } from "../content-locator.j
 import { requestUsesSecureTransport } from "../http-origin.js";
 import { returnPathname } from "../return-path.js";
 import { isSubscriptionRule, subscriptionPriceFor } from "../subscription-plans.js";
+import { sessionMemberEmail } from "./membership-requests.js";
 import type { MembershipEmailRuntime } from "./membership-emails.js";
 import {
 	finalizeSubscriptionCheckout,
+	subjectFor,
+	subscriptionPaymentRef,
 	syncSubscription,
 	type SubscriptionSyncOutcome,
 } from "./subscriptions.js";
@@ -44,6 +47,8 @@ import {
 	RETURN_LINK_INVALID,
 	RETURN_REFUNDED,
 } from "./reader-session.js";
+import { maybeSignOutEndedSubscriptionReader } from "./membership-signout.js";
+import type { KVAccess } from "emdash";
 
 function hasValidStripeWebhookSecret(stripeWebhookSecret: string | null): boolean {
 	return Boolean(stripeWebhookSecret?.startsWith("whsec_"));
@@ -179,6 +184,7 @@ async function recordOneOffPayment(input: StripeEntitlementInput, finalized: Awa
 			content.contentId,
 			content.terms,
 			content.url,
+			{ entryId: content.entryId, translationGroup: content.translationGroup },
 		);
 		if ((currentRule?.requiredPlanId || currentRule?.requirement) && finalized.ruleId) {
 			// A one-off checkout opened before the editor applied protection may
@@ -526,6 +532,12 @@ export async function handleStripeWebhookEvent(input: {
 	 * after the state is stored; a failure never changes the answer.
 	 */
 	emails?: MembershipEmailRuntime;
+	/**
+	 * Lets a subscription that just ended outright sign its reader out, when
+	 * `config.signOutEndedSubscriptions` is on. Left out, that sign-out is
+	 * skipped; nothing else about the webhook's processing changes.
+	 */
+	kv?: KVAccess;
 }): Promise<StripeWebhookRouteOutput> {
 	const stripeSecretKeyError = getStripeSecretKeyConfigurationError(
 		input.config.stripeSecretKey,
@@ -594,6 +606,15 @@ export async function handleStripeWebhookEvent(input: {
 					const attempt = typeof eventObject.attempt_count === "number" ? eventObject.attempt_count : (input.eventId ?? "failed");
 					await input.repositories.memberEvent({ type: "payment.failed", email, resource, occurrence: eventObject.id + "/" + attempt, at });
 				}
+				await maybeSignOutEndedSubscriptionReader({
+					repositories: input.repositories,
+					kv: input.kv,
+					enabled: input.config.signOutEndedSubscriptions,
+					record: outcome.subscription,
+					subject: subjectFor(outcome.subscription),
+					paymentRef: subscriptionPaymentRef(outcome.subscription.id),
+					now: new Date(),
+				});
 			}
 			return webhookOutputForSync(outcome, subscriptionId);
 		} catch (error) {
@@ -703,6 +724,18 @@ async function handlePlanCheckout(input: {
 	) {
 		return { enabled: true, error: PLAN_UNAVAILABLE };
 	}
+	if (rule.requiresApproval) {
+		// Plans on request: approval never bypasses Stripe. It only lets the
+		// reader start this checkout; the subscription itself is unaffected.
+		const email = await sessionMemberEmail(input.repositories, input.request, new Date());
+		const approved = email ? await input.repositories.membershipRequests.findApproved(rule.id, email) : null;
+		if (!approved) {
+			return {
+				enabled: true,
+				error: "This plan needs approval before you can join. Apply from the membership page.",
+			};
+		}
+	}
 	const interval = input.payload.interval ?? rule.interval ?? "month";
 	const priceUsd = subscriptionPriceFor(rule, interval);
 	if (priceUsd === null) {
@@ -779,7 +812,8 @@ export async function handleCheckout(input: {
 				error: "Checkout is unavailable because the requested content does not exist or is not published.",
 			};
 		}
-		const rules = await input.repositories.rules.resolveScopeForContent(content.collection, content.contentId, content.terms, content.url);
+		const rules = await input.repositories.rules.resolveScopeForContent(content.collection, content.contentId, content.terms, content.url,
+			{ entryId: content.entryId, translationGroup: content.translationGroup });
 		const gate = rules[0];
 		if (gate?.requirement || gate?.model === "reader-access") {
 			return { enabled: false, error: "This entry requires reader access. It cannot be purchased individually." };

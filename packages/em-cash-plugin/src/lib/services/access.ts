@@ -9,6 +9,7 @@ import {
 	type EmCashConfig,
 	type DecisionEntitlement,
 	type EntitlementRecord,
+	type MeterWindowEntry,
 	type ReadPublishedAccessFields,
 	type RuleRecord,
 	type SessionRecord,
@@ -76,33 +77,91 @@ async function resolveViewerIdentity(
 	};
 }
 
+/** The reader's own entries (array order irrelevant) plus `other`'s, one row per `contentId`, earliest `seenAt` kept. */
+function mergeMeterEntries(entries: MeterWindowEntry[], other: MeterWindowEntry[]): MeterWindowEntry[] {
+	if (!other.length) return entries;
+	const byContentId = new Map(entries.map((entry) => [entry.contentId, entry]));
+	for (const entry of other) {
+		const existing = byContentId.get(entry.contentId);
+		if (!existing || entry.seenAt < existing.seenAt) byContentId.set(entry.contentId, entry);
+	}
+	return [...byContentId.values()];
+}
+
+/**
+ * How far back a reader's cookie-counted reads are still trusted as theirs
+ * when folding them into their email-keyed allowance. A read counted
+ * moments before the reader clicks their sign-in link is almost certainly
+ * theirs, so it still carries over. A read counted longer ago is left out
+ * of the merge: on a shared or previously-borrowed browser, an old cookie
+ * count may belong to whoever used that browser earlier, not to whoever
+ * happens to sign in on it next, so it must not be folded into a
+ * different person's permanent, email-keyed count. See
+ * docs/MEMBERSHIPS_0_7_CONTENT.md.
+ */
+const VERIFIED_READER_CARRYOVER_WINDOW_MS = 15 * 60 * 1000;
+
+/**
+ * A verified reader's key into the meter when `rule.meterByVerifiedReader`
+ * is on: the proved email of the newest `member` subject in the session, if
+ * any. Reads nothing new — the session is already loaded for the request —
+ * so this costs no extra query either way.
+ */
+function verifiedMeterKey(rule: RuleRecord, viewer: ViewerIdentity | null): string | null {
+	if (!rule.meterByVerifiedReader || !viewer?.session) return null;
+	for (const subject of viewer.session.subjects) {
+		const emailKey = subject.subjectType === "member" ? emailKeyFromMemberSubjectId(subject.subjectId) : null;
+		if (emailKey) return `member:${emailKey}`;
+	}
+	return null;
+}
+
 async function hasMeteredAllowance(input: {
 	repositories: EmCashRepositories;
 	rule: RuleRecord;
 	readerId: string;
+	verifiedReaderId: string | null;
 	content: AccessContent;
 	nowIso: string;
 }): Promise<boolean> {
 	const scopeKey = `${input.rule.scopeType}:${input.rule.scopeKey}`;
-	const entries = await input.repositories.meter.get(scopeKey, input.readerId);
 	const windowDays = input.rule.windowDays ?? 30;
 	const cutoff = new Date(Date.parse(input.nowIso) - windowDays * 24 * 60 * 60 * 1000).toISOString();
-	const freshEntries = entries.filter((entry) => entry.seenAt >= cutoff);
+	const fresh = (entries: MeterWindowEntry[]) => entries.filter((entry) => entry.seenAt >= cutoff);
+
+	const cookieEntries = fresh(await input.repositories.meter.get(scopeKey, input.readerId));
+	// Only cookie reads recent enough to trust as this verified reader's own
+	// are folded into their email-keyed allowance; see
+	// VERIFIED_READER_CARRYOVER_WINDOW_MS. Once folded in, both keys are kept
+	// in sync: signing out again still sees every trusted read counted while
+	// signed in, so toggling sign-in cannot refresh the allowance.
+	const carryOverCutoff = Date.parse(input.nowIso) - VERIFIED_READER_CARRYOVER_WINDOW_MS;
+	const trustedCookieEntries = input.verifiedReaderId
+		? cookieEntries.filter((entry) => Date.parse(entry.seenAt) >= carryOverCutoff)
+		: cookieEntries;
+	const freshEntries = input.verifiedReaderId
+		? mergeMeterEntries(fresh(await input.repositories.meter.get(scopeKey, input.verifiedReaderId)), trustedCookieEntries)
+		: trustedCookieEntries;
 	const seenSet = new Set(freshEntries.map((entry) => entry.contentId));
 
+	async function persist(entries: MeterWindowEntry[]): Promise<void> {
+		await input.repositories.meter.save(scopeKey, input.readerId, entries);
+		if (input.verifiedReaderId) await input.repositories.meter.save(scopeKey, input.verifiedReaderId, entries);
+	}
+
 	if (seenSet.has(input.content.contentId)) {
-		await input.repositories.meter.save(scopeKey, input.readerId, freshEntries);
+		await persist(freshEntries);
 		return true;
 	}
 
 	const freeCount = input.rule.freeCount ?? 3;
 	if (seenSet.size < freeCount) {
 		freshEntries.push({ contentId: input.content.contentId, seenAt: input.nowIso });
-		await input.repositories.meter.save(scopeKey, input.readerId, freshEntries);
+		await persist(freshEntries);
 		return true;
 	}
 
-	await input.repositories.meter.save(scopeKey, input.readerId, freshEntries);
+	await persist(freshEntries);
 	return false;
 }
 
@@ -255,12 +314,15 @@ export async function resolveAccess(input: {
 	);
 	const cookies = viewer?.newReaderCookie ? [viewer.newReaderCookie] : [];
 	// Entry rules take precedence over paths, then terms, collection and site.
-	// At the term level every matching plan can open the entry.
+	// At the term level every matching plan can open the entry. A direct
+	// entry rule with no match on this exact content ID falls back to a
+	// sibling translation's direct rule (see `ContentTranslationContext`).
 	const rulesOnScope = await input.repositories.rules.resolveScopeForContent(
 		input.content.collection,
 		input.content.contentId,
 		input.content.terms,
 		input.content.url,
+		{ entryId: input.content.entryId, translationGroup: input.content.translationGroup },
 	);
 	const open = await publicAccess(rulesOnScope, now, input.readFields);
 	if (open) {
@@ -305,10 +367,16 @@ export async function resolveAccess(input: {
 	if (input.simulatedEntitlements || viewer?.subjects.length) {
 		// Everything the session's subjects hold, in one paged query. An exact
 		// purchase of this entry wins over a membership or pass that covers it.
+		// When this rule is a direct entry rule inherited from a sibling
+		// translation, a purchase recorded on the translation that owns the
+		// rule (held under the rule's own scope key) also counts as exact here.
 		const match = {
 			nowIso,
 			contentId: input.content.contentId,
 			collection: input.content.collection,
+			...(rule.scopeType === "content" && rule.scopeKey !== input.content.contentId
+				? { alsoContentId: rule.scopeKey }
+				: {}),
 		};
 		const drip = rule.dripDays ?? 0;
 		const borrowed = input.simulatedEntitlements ? [] : await teamEntitlements(input.repositories, viewer!.subjects, nowIso);
@@ -397,6 +465,7 @@ export async function resolveAccess(input: {
 			repositories: input.repositories,
 			rule,
 			readerId: viewer.readerId,
+			verifiedReaderId: verifiedMeterKey(rule, viewer),
 			content: input.content,
 			nowIso,
 		}) : (rule.freeCount ?? input.config.defaultFreeCount) > 0;

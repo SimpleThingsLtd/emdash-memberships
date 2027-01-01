@@ -5,6 +5,7 @@ import { sha256Hex } from "../rate-limit.js";
 
 export const memberEventTypes = [
 	"member.created", "member.imported", "member.profile_updated", "member.granted", "member.revoked",
+	"member.suspended", "member.resumed", "member.plan_requested", "member.plan_request_approved", "member.plan_request_rejected",
 	"member.note_added", "member.note_removed", "member.signed_out", "member.erased", "member.consent_changed",
 	"member.customer_linked", "subscription.change_requested", "subscription.updated", "purchase.completed", "purchase.refunded",
 	"member.plans_changed", "checkout.completed", "subscription.cancel_scheduled", "subscription.ended", "payment.failed",

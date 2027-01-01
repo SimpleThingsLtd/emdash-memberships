@@ -3,13 +3,14 @@ import { PluginRouteError } from "emdash";
 import { isPlanTerm, isTermScope } from "../protection-terms.js";
 import { governingRules, protectionRuleId } from "../repositories/rules.js";
 import type { EmCashRepositories } from "../repositories/index.js";
-import type { AccessContent, EditorProtection, EditorProtectionChange, EmCashConfig, EntitlementRecord, ReadPublishedAccessFields, RuleRecord } from "../types.js";
+import type { AccessContent, EditorProtection, EditorProtectionChange, EmCashConfig, EntitlementRecord, QuickProtectionChange, ReadPublishedAccessFields, RuleRecord } from "../types.js";
 import { blocksForAccess } from "../ui/preview.js";
 import { ruleConflict } from "../access-rules.js";
 import { isCapabilityPlan } from "./named-capabilities.js";
 import { resolveAccess } from "./access.js";
+import { applyQuickProtection, quickProtectionState } from "./editor-quick-protection.js";
 import { ensureConfiguredRules } from "./plan-seeding.js";
-import { protectionCoverage, protectionPreviewNote } from "./protection-coverage.js";
+import { protectionCoverage, protectionPreviewNote, searchSafetyDetails } from "./protection-coverage.js";
 import { isProtectionPlan, protectionPlanLabel, protectionPlans } from "./protection-plan.js";
 
 export async function editorProtection(input: {
@@ -20,6 +21,8 @@ export async function editorProtection(input: {
 	readFields?: ReadPublishedAccessFields;
 	body: PortableTextBlock[];
 	protect?: EditorProtectionChange;
+	/** The Membership protection field's quick choice for this entry's own rule. */
+	quickProtect?: QuickProtectionChange;
 }): Promise<EditorProtection> {
 	const { repositories, config, entry, body } = input;
 	const nowIso = new Date().toISOString();
@@ -33,6 +36,9 @@ export async function editorProtection(input: {
 		}
 		const scopeKey = term?.id ?? (change.scope === "collection" ? entry.collection : entry.contentId);
 		await saveProtection(repositories, scopeKey, change, config, nowIso);
+	}
+	if (input.quickProtect) {
+		await applyQuickProtection(repositories, entry.contentId, input.quickProtect, config, nowIso);
 	}
 
 	const subscriptions = await repositories.rules.listByModel("subscription");
@@ -54,9 +60,11 @@ export async function editorProtection(input: {
 			missingPlan: !target,
 		});
 	}
-	const matches = await repositories.rules.matchingScopeRules(entry.collection, entry.contentId, terms, entry.url);
+	const translation = { entryId: entry.entryId, translationGroup: entry.translationGroup };
+	const matches = await repositories.rules.matchingScopeRules(entry.collection, entry.contentId, terms, entry.url, translation);
 	const rules = governingRules(matches);
 	const rule = rules[0] ?? null;
+	const quick = quickProtectionState(direct[0] ?? null, rule, entry.contentId);
 	const selected = rule?.requiredPlanId && !rule.requirement ? await protectionPlans(repositories, rules) : [];
 	const primaryPlan = selected.find((plan) => plan.id === rule?.requiredPlanId);
 	const capability = rule?.requirement?.kind === "capability" ? rule.requirement.name : null;
@@ -75,22 +83,30 @@ export async function editorProtection(input: {
 		const joined = new Date(Date.parse(nowIso) - rule.dripDays * 86_400_000).toISOString();
 		readers.push([`Verified member after ${rule.dripDays} days`, entitled ? [{ ...entitled, createdAt: joined }] : [], { freeJoinedAt: joined }]);
 	}
-	const previews = await Promise.all(readers.map(async ([reader, simulatedEntitlements, simulatedMember]) => {
-		const decision = await resolveAccess({
-			repositories, config, content: entry, request: input.request,
-			requestKind: "browser", simulatedEntitlements, simulatedMember, now: new Date(nowIso), readFields: input.readFields,
-		});
-		if (!decision.allowed && decision.reason !== "payment_required" && decision.redirectTo) {
-			return { reader, body: "redirect" as const, redirectTo: decision.redirectTo, teaser: "" };
-		}
-		const teaserBlocks = decision.allowed ? [] : blocksForAccess(body, false, decision.rule.previewWords, decision.rule.lockedView);
-		const teaser = teaserBlocks.map((block) => (block.children as Array<{ text: string }>)
-			.map((child) => child.text).join("")).join("\n");
-		return { reader, body: decision.allowed ? "full" as const : teaser ? "teaser" as const : "hidden" as const, teaser };
-	}));
+	const [previews, searchDetails] = await Promise.all([
+		Promise.all(readers.map(async ([reader, simulatedEntitlements, simulatedMember]) => {
+			const decision = await resolveAccess({
+				repositories, config, content: entry, request: input.request,
+				requestKind: "browser", simulatedEntitlements, simulatedMember, now: new Date(nowIso), readFields: input.readFields,
+			});
+			if (!decision.allowed && decision.reason !== "payment_required" && decision.redirectTo) {
+				return { reader, body: "redirect" as const, redirectTo: decision.redirectTo, teaser: "" };
+			}
+			const teaserBlocks = decision.allowed ? [] : blocksForAccess(body, false, decision.rule.previewWords, decision.rule.lockedView);
+			const teaser = teaserBlocks.map((block) => (block.children as Array<{ text: string }>)
+				.map((child) => child.text).join("")).join("\n");
+			return { reader, body: decision.allowed ? "full" as const : teaser ? "teaser" as const : "hidden" as const, teaser };
+		})),
+		// Fetched once here and handed to `protectionCoverage()` below so an
+		// editor-protection-panel load does not repeat the same searchable-
+		// fields query that `searchSafetyWarning()` and `searchIndexCoverage()`
+		// used to each run on their own (decision 14, docs/DECISIONS.md).
+		searchSafetyDetails(entry.collection),
+	]);
 
 	return {
 		conflict: ruleConflict(matches),
+		quick,
 		rule: rule ? {
 			requirement: rule.requirement,
 			scope: rule.scopeType,
@@ -102,7 +118,8 @@ export async function editorProtection(input: {
 		plans: plans.map((plan) => ({ id: plan.id, label: protectionPlanLabel(plan, config.currency) })),
 		previews,
 		previewNote: protectionPreviewNote(config.editorCoverage, entry.collection),
-		coverage: await protectionCoverage(config.editorCoverage, entry.collection),
+		coverage: await protectionCoverage(config.editorCoverage, entry.collection, searchDetails.warning, searchDetails.fields),
+		searchWarning: searchDetails.warning,
 	};
 }
 

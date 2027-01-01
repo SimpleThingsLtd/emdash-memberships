@@ -265,6 +265,33 @@ export function membershipEmailOrigin(
 	return { origin: parsed.origin };
 }
 
+/**
+ * The locale a member email renders in: the locale the reader used when
+ * they joined or last signed in (`ReaderRecord.locale`), or the site's
+ * default. Never throws: a lookup failure falls back to the site default
+ * rather than blocking the email.
+ */
+async function resolveMemberLocale(
+	repositories: EmCashRepositories,
+	record: SubscriptionRecord,
+	siteDefault: string,
+): Promise<string> {
+	try {
+		if (record.stripeCustomerId) {
+			const reader = await repositories.readers.findByStripeCustomerId(record.stripeCustomerId);
+			if (reader?.locale) return reader.locale;
+		}
+		const email = normalizeEmail(record.verifiedCheckoutEmail ?? record.email);
+		if (email) {
+			const [reader] = await repositories.readers.listByEmailKey(email);
+			if (reader?.locale) return reader.locale;
+		}
+	} catch {
+		// A storage hiccup must never block a membership email.
+	}
+	return siteDefault;
+}
+
 function recipientsFor(
 	audience: MembershipEmailAudience,
 	occurrence: MembershipEmailOccurrence,
@@ -350,7 +377,9 @@ export async function sendMembershipEmails(input: {
 			});
 			continue;
 		}
-		const template = await repositories.membershipEmails.template(kind);
+		const { record } = occurrence;
+		const locale = audience === "member" ? await resolveMemberLocale(repositories, record, config.readerLocale) : config.readerLocale;
+		const template = await repositories.membershipEmails.template(kind, locale);
 		// The claim comes first. Exactly one request gets it per occurrence.
 		const claimed = await repositories.membershipEmails.claim(
 			`${kind}:${occurrence.subscriptionId}:${occurrence.occurrence}`,
@@ -358,7 +387,6 @@ export async function sendMembershipEmails(input: {
 		);
 		if (!claimed) continue;
 
-		const { record } = occurrence;
 		const rule = await ruleFor(record.ruleId);
 		const facts: MembershipEmailFacts = {
 			siteName,
@@ -375,7 +403,7 @@ export async function sendMembershipEmails(input: {
 			trial: occurrence.trial,
 			endReason: occurrence.endReason,
 		};
-		const built = renderLifecycleEmail(kind, facts, template?.value);
+		const built = renderLifecycleEmail(kind, facts, template?.value, undefined, locale);
 		const message = audience === "member" ? withEmailSupport(built, siteName, config.supportEmails) : built;
 		for (const to of recipients) {
 			const memberId = audience === "member" ? await sha256Hex(to) : undefined;

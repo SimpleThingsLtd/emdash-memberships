@@ -1,0 +1,128 @@
+---
+// Starter account and sign-in page, written by `emdash-memberships init`.
+//
+// This is a trimmed version of the reference implementation published at
+// https://emdashmemberships.com/examples.md (src/pages/account.astro).
+// `test/init-templates-match-examples.test.mjs` checks every call this page
+// makes to the plugin still appears in that reference, so this file cannot
+// silently fall behind it. Left out on purpose, as optional extras:
+// self-service plan changes (<EmCashBillingChanges>), team seats
+// (<EmCashTeams>) and the "email me about rejoining" preference
+// (membershipOfferPreference). See README.md. <EmCashSignInCheck> is kept:
+// it degrades to a zero-config honeypot field until Turnstile keys are set.
+import {
+  completeSignIn, EM_CASH_SIGNIN_TOKEN_PARAM, ensureReaderCookie, formatMoney,
+  getMembershipStatus, isSameSitePost, requestSignInLink, returnPathname, signOut,
+} from "@simplethingsltd/emdash-memberships/site";
+import EmCashMembership from "@simplethingsltd/emdash-memberships/components/EmCashMembership.astro";
+import EmCashSignInCheck from "@simplethingsltd/emdash-memberships/components/EmCashSignInCheck.astro";
+
+Astro.cache.set(false);
+Astro.response.headers.set("Cache-Control", "private, no-store");
+// A token in the sign-in link is proof of an address. Never leak it in a Referer.
+Astro.response.headers.set("Referrer-Policy", "same-origin");
+
+const isPost = Astro.request.method === "POST";
+if (isPost && !isSameSitePost(Astro.request)) {
+  return new Response("Cross-site form submissions are forbidden", { status: 403, headers: { "Cache-Control": "private, no-store" } });
+}
+const readerCookie = ensureReaderCookie(Astro.request);
+if (readerCookie) {
+  const { name, value, ...options } = readerCookie;
+  Astro.cookies.set(name, value, { path: "/", httpOnly: true, sameSite: "lax", ...options });
+}
+
+const from = returnPathname(Astro.url.searchParams.get("from"));
+const returnTo = from === "/" ? "/account" : from;
+const redirect = (location: string) => new Response(null, { status: 303, headers: { "Cache-Control": "private, no-store", Location: location } });
+const form = isPost ? await Astro.request.formData().catch(() => null) : null;
+const formText = (name: string) => {
+  const value = form?.get(name);
+  return typeof value === "string" ? value : "";
+};
+
+let notice = "";
+switch (form?.get("intent")) {
+  case "request-link": {
+    const result = await requestSignInLink({
+      request: Astro.request, email: formText("email"), returnPath: returnTo, purpose: "signin",
+      website: formText("website"), humanToken: formText("cf-turnstile-response"),
+    });
+    notice = result.message;
+    break;
+  }
+  case "complete": {
+    const result = await completeSignIn({ request: Astro.request, token: formText("token") });
+    if (result.ok) {
+      for (const instruction of result.cookies) {
+        const { name, value, ...options } = instruction;
+        Astro.cookies.set(name, value, { path: "/", httpOnly: true, sameSite: "lax", ...options });
+      }
+      const path = returnPathname(result.returnPath);
+      return redirect(path === "/" ? "/account" : path);
+    }
+    notice = result.message;
+    break;
+  }
+  case "signout": {
+    const result = await signOut(Astro.request);
+    for (const instruction of result.cookies) {
+      const { name, value, ...options } = instruction;
+      Astro.cookies.set(name, value, { path: "/", httpOnly: true, sameSite: "lax", ...options });
+    }
+    return redirect("/account");
+  }
+}
+
+const rawToken = Astro.url.searchParams.get(EM_CASH_SIGNIN_TOKEN_PARAM);
+const token = !isPost && rawToken && rawToken.length <= 512 ? rawToken : null;
+const status = await getMembershipStatus(Astro.request);
+const dates = new Intl.DateTimeFormat("en-GB", { dateStyle: "long", timeZone: "UTC" });
+const statusLabels: Record<string, string> = { active: "Active", trialing: "On trial", past_due: "Payment overdue", canceled: "Cancelled" };
+---
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Your account</title>
+  </head>
+  <body>
+    <h1>{token ? "Finish signing in" : status.signedIn ? "Your account" : "Sign in"}</h1>
+    {notice && <p role="status">{notice}</p>}
+    {token ? (
+      <form method="post">
+        <p>Confirm your email address to sign in on this device.</p>
+        <input type="hidden" name="intent" value="complete" />
+        <input type="hidden" name="token" value={token} />
+        <button type="submit">Sign in</button>
+      </form>
+    ) : status.signedIn ? (
+      <>
+        {!status.isMember && status.billingMemberships.length === 0 && <p>You have no active membership. <a href="/membership">See plans</a>.</p>}
+        {status.billingMemberships.map((membership) => (
+          <section>
+            <h2>{membership.name ?? "Membership"}</h2>
+            <p>
+              {statusLabels[membership.status] ?? membership.status}
+              {membership.price !== null && membership.interval && ` · ${formatMoney(membership.price, membership.currency)} a ${membership.interval}`}
+            </p>
+            {membership.paidThrough && (
+              <p>{membership.cancelAtPeriodEnd ? "Ends on" : "Paid through"} {dates.format(new Date(membership.paidThrough))}.</p>
+            )}
+            <EmCashMembership label="Manage billing" text="" returnPath="/account" ruleId={membership.ruleId} membershipKey={membership.membershipKey} />
+          </section>
+        ))}
+        <form method="post">
+          <input type="hidden" name="intent" value="signout" />
+          <button type="submit">Sign out</button>
+        </form>
+      </>
+    ) : (
+      <form method="post">
+        <label for="member-email">Email address</label>
+        <input id="member-email" type="email" name="email" autocomplete="email" maxlength={254} required />
+        <EmCashSignInCheck />
+        <button type="submit" name="intent" value="request-link">Email me a sign-in link</button>
+      </form>
+    )}
+  </body>
+</html>

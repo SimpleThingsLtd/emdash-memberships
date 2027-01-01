@@ -396,7 +396,7 @@ describe("what the browser can see", () => {
 		});
 
 		expect(status.isMember).toBe(true);
-		expect(Object.keys(status).sort()).toEqual(["billingMemberships", "isMember", "memberships", "signedIn"]);
+		expect(Object.keys(status).sort()).toEqual(["billingMemberships", "isMember", "memberships", "pendingRequests", "signedIn"]);
 		expect(JSON.stringify(status)).not.toMatch(/termsAccepted/);
 	});
 

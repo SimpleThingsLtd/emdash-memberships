@@ -1,33 +1,44 @@
 ---
+import { readerDefaultLocale, readerMessages, resolveReaderLocale } from "../dist/site.js";
 interface Props {
 	signInPath?: string;
+	/** Overrides the reader's locale. See `EmCashPaywall`'s `locale` prop. */
+	locale?: string;
 }
-const { signInPath = "/account" } = Astro.props;
+const { signInPath = "/account", locale: localeOverride } = Astro.props;
+const locale = resolveReaderLocale({
+	override: localeOverride,
+	astroLocale: Astro.currentLocale,
+	siteDefaultLocale: readerDefaultLocale(),
+});
+const t = readerMessages(locale).teams;
 ---
 <section data-em-cash-teams data-account-path={signInPath} hidden>
-	<h2>Teams</h2>
+	<h2>{t.heading}</h2>
 	<div data-teams-list></div>
 	<form data-team-join hidden>
-		<label>Team ID <input name="teamId" required /></label>
-		<label>Join token (if supplied) <input name="token" /></label>
-		<button type="submit">Join team</button>
+		<label>{t.teamIdLabel} <input name="teamId" required /></label>
+		<label>{t.joinTokenLabel} <input name="token" /></label>
+		<button type="submit">{t.joinTeam}</button>
 	</form>
-	<button type="button" data-show-join>Join a team</button>
+	<button type="button" data-show-join>{t.joinATeam}</button>
 	<p data-team-status role="status"></p>
 </section>
-<script is:inline>
+<script is:inline define:vars={{ t }}>
 	document.querySelectorAll("[data-em-cash-teams]").forEach(async root => {
 		if (root.dataset.bound) return;
 		root.dataset.bound = "true";
 		const list = root.querySelector("[data-teams-list]");
 		const status = root.querySelector("[data-team-status]");
 		const join = root.querySelector("[data-team-join]");
+		const fill = (template, vars) => template.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key) =>
+			Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : match);
 		const request = async payload => {
 			const response = await fetch("/_emdash/api/plugins/em-cash/teams", {
 				method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
 			});
 			const body = await response.json();
-			if (!response.ok || body.data?.error) throw new Error(body.data?.error || body.error?.message || "Team operation failed.");
+			if (!response.ok || body.data?.error) throw new Error(body.data?.error || body.error?.message || t.operationFailed);
 			return body.data;
 		};
 		const el = (tag, text) => {
@@ -64,7 +75,7 @@ const { signInPath = "/account" } = Astro.props;
 				join.hidden = true;
 				sessionStorage.removeItem("em-cash-team-id");
 				sessionStorage.removeItem("em-cash-team-token");
-				status.textContent = "Joined the team.";
+				status.textContent = t.joinedTeam;
 			}, join.querySelector("button"));
 		});
 		const load = async () => {
@@ -73,43 +84,43 @@ const { signInPath = "/account" } = Astro.props;
 			list.replaceChildren();
 			for (const team of data.teams) {
 				const card = el("div", "");
-				card.append(el("h3", team.name), el("p", `${team.complimentary ? "Complimentary team" : "Recurring membership"} · ${team.usedSeats} of ${team.seats} seats · ${team.status}`));
+				card.append(el("h3", team.name), el("p", `${team.complimentary ? t.complimentaryTeam : t.recurringMembership} · ${fill(t.seatsSummary, { used: team.usedSeats, seats: team.seats, status: team.status })}`));
 				if (!team.managed) {
-					if (!team.joined) card.append(actionButton("Accept invitation / join", async () => {
+					if (!team.joined) card.append(actionButton(t.acceptInvitation, async () => {
 						await request({ action: "join", teamId: team.id });
-						status.textContent = "Team membership confirmed.";
+						status.textContent = t.membershipConfirmed;
 					}));
 					list.append(card);
 					continue;
 				}
-				card.append(el("p", `Owner: ${team.ownerEmail}`), el("p", `Team ID: ${team.id}`));
-				if (team.domain) card.append(el("p", `Verified domain: ${team.domain}`));
+				card.append(el("p", fill(t.ownerLine, { email: team.ownerEmail })), el("p", fill(t.teamIdLine, { id: team.id })));
+				if (team.domain) card.append(el("p", fill(t.verifiedDomainLine, { domain: team.domain })));
 				for (const email of [...team.members, ...team.invites]) {
 					const administrator = team.admins.includes(email);
-					const row = el("div", email + (team.invites.includes(email) ? " (invited)" : "") + (administrator ? " · Administrator" : " · Member"));
-					row.append(actionButton(administrator ? "Make member" : "Make administrator", async () => { await request({ action: "role", teamId: team.id, email, role: administrator ? "member" : "admin" }); status.textContent = "Role updated."; }));
-					row.append(actionButton("Remove", async () => { await request({ action: "remove", teamId: team.id, email }); status.textContent = "Removed."; }));
+					const row = el("div", email + (team.invites.includes(email) ? t.invitedSuffix : "") + (administrator ? t.administratorSuffix : t.memberSuffix));
+					row.append(actionButton(administrator ? t.makeMember : t.makeAdministrator, async () => { await request({ action: "role", teamId: team.id, email, role: administrator ? "member" : "admin" }); status.textContent = t.roleUpdated; }));
+					row.append(actionButton(t.remove, async () => { await request({ action: "remove", teamId: team.id, email }); status.textContent = t.removed; }));
 					card.append(row);
 				}
 				const settings = el("form", "");
 				const name = el("input", "");
-				name.value = team.name; name.required = true; name.maxLength = 80; name.setAttribute("aria-label", "Team name");
+				name.value = team.name; name.required = true; name.maxLength = 80; name.setAttribute("aria-label", t.teamNameAriaLabel);
 				const domain = el("input", "");
-				domain.value = team.domain || ""; domain.setAttribute("aria-label", "Verified join domain"); domain.placeholder = "example.org";
-				const save = el("button", "Save team settings");
+				domain.value = team.domain || ""; domain.setAttribute("aria-label", t.verifiedJoinDomainAriaLabel); domain.placeholder = "example.org";
+				const save = el("button", t.saveTeamSettings);
 				settings.append(name, domain, save);
-				settings.addEventListener("submit", event => { event.preventDefault(); run(async () => { await request({ action: "configure", teamId: team.id, name: name.value, domain: domain.value }); status.textContent = "Team settings updated."; }, save); });
+				settings.addEventListener("submit", event => { event.preventDefault(); run(async () => { await request({ action: "configure", teamId: team.id, name: name.value, domain: domain.value }); status.textContent = t.teamSettingsUpdated; }, save); });
 				card.append(settings);
 				const form = el("form", "");
 				const email = el("input", "");
-				email.type = "email"; email.required = true; email.setAttribute("aria-label", "Invite email");
-				const submit = el("button", "Invite by email");
+				email.type = "email"; email.required = true; email.setAttribute("aria-label", t.inviteEmailAriaLabel);
+				const submit = el("button", t.inviteByEmail);
 				form.append(email, submit);
 				form.addEventListener("submit", event => {
 					event.preventDefault();
-					run(async () => { await request({ action: "invite", teamId: team.id, email: email.value }); status.textContent = "Invitation saved."; }, submit);
+					run(async () => { await request({ action: "invite", teamId: team.id, email: email.value }); status.textContent = t.invitationSaved; }, submit);
 				});
-				card.append(form, actionButton("Rotate join link", async () => {
+				card.append(form, actionButton(t.rotateJoinLink, async () => {
 					const data = await request({ action: "rotate", teamId: team.id });
 					const link = new URL(root.dataset.accountPath, window.location.origin);
 					link.searchParams.set("team", team.id);
@@ -119,10 +130,10 @@ const { signInPath = "/account" } = Astro.props;
 				if (team.canResize) {
 				const quantity = el("input", "");
 				quantity.type = "number"; quantity.min = String(team.usedSeats); quantity.max = String(team.maxSeats); quantity.value = String(team.pendingQuantity ?? team.seats);
-				quantity.setAttribute("aria-label", "Seat count");
-				card.append(quantity, actionButton(team.pending ? "Retry pending seat change" : "Change seats", async () => {
+				quantity.setAttribute("aria-label", t.seatCountAriaLabel);
+				card.append(quantity, actionButton(team.pending ? t.retryPendingSeatChange : t.changeSeats, async () => {
 					const data = await request({ action: "resize", teamId: team.id, quantity: Number(quantity.value) });
-					status.textContent = data.team.pending ? "Awaiting Stripe payment confirmation." : "Seats updated.";
+					status.textContent = data.team.pending ? t.awaitingPaymentConfirmation : t.seatsUpdated;
 				}));
 				}
 				list.append(card);

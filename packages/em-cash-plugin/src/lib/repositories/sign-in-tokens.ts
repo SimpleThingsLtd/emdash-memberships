@@ -19,6 +19,9 @@ const CONSUME_RETRIES = 3;
 /** At most this many links per address per window, so nobody can fill a member's inbox. */
 export const SIGNIN_LINKS_PER_ADDRESS = 3;
 export const SIGNIN_ADDRESS_WINDOW_MS = 15 * 60 * 1000;
+/** The default third bucket: one link per address per minute. 0 turns it off. */
+export const SIGNIN_LINKS_PER_ADDRESS_PER_MINUTE = 1;
+export const SIGNIN_ADDRESS_MINUTE_WINDOW_MS = 60 * 1000;
 
 export interface SignInTokenRecord {
 	signupAnswers?: import("../member-tools/profile.js").Answers;
@@ -46,11 +49,13 @@ export interface SignInTokenRepository {
 	/** Deletes records whose links have expired. Returns how many went. */
 	deleteExpired(now: Date): Promise<number>;
 	/**
-	 * Counts one link request for an address and says whether another link
-	 * may be sent. The counter is keyed by a hash of the address. Callers
-	 * count every request, known address or not, so the limit reveals nothing.
+	 * Counts one link request for an address against the 15-minute (or
+	 * hourly, with `perHour`) bucket and, unless `perMinute` is 0, a separate
+	 * one-per-minute bucket, and says whether another link may be sent under
+	 * both. The counters are keyed by a hash of the address. Callers count
+	 * every request, known address or not, so the limit reveals nothing.
 	 */
-	consumeAddressAllowance(emailKey: string, now: Date, perHour?: number): Promise<boolean>;
+	consumeAddressAllowance(emailKey: string, now: Date, perHour?: number, perMinute?: number): Promise<boolean>;
 }
 
 function isTokenRecord(value: unknown): value is SignInTokenRecord {
@@ -123,7 +128,9 @@ export function createSignInTokenRepository(kv: KVAccess): SignInTokenRepository
 			return removed;
 		},
 
-		async consumeAddressAllowance(emailKey, now, perHour) {
+		async consumeAddressAllowance(emailKey, now, perHour, perMinute) {
+			// Both buckets are counted every time, known address or not, so
+			// neither the result nor the timing says anything about the address.
 			const result = await consumeRateLimit({
 				kv,
 				namespace: perHour === undefined ? "signin-address" : "signin-address-hour",
@@ -132,7 +139,16 @@ export function createSignInTokenRepository(kv: KVAccess): SignInTokenRepository
 				windowMs: perHour === undefined ? SIGNIN_ADDRESS_WINDOW_MS : HOUR_MS,
 				now: now.getTime(),
 			});
-			return result.allowed;
+			if (perMinute === 0) return result.allowed;
+			const minute = await consumeRateLimit({
+				kv,
+				namespace: "signin-address-minute",
+				identity: emailKey,
+				max: perMinute ?? SIGNIN_LINKS_PER_ADDRESS_PER_MINUTE,
+				windowMs: SIGNIN_ADDRESS_MINUTE_WINDOW_MS,
+				now: now.getTime(),
+			});
+			return result.allowed && minute.allowed;
 		},
 	};
 }

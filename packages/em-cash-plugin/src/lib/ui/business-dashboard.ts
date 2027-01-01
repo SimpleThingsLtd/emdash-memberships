@@ -96,6 +96,8 @@ function formatAccessModelLabel(value: "all" | RuleModel): string {
 			return "Metered free";
 		case "subscription":
 			return "Membership";
+		case "free":
+			return "Free membership";
 	}
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "@simplethingsltd/emdash-memberships-setup",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "private": true,
   "description": "Directory setup guide for EmDash Memberships. It installs nothing and requests no permissions.",
   "type": "module",
@@ -18,7 +18,7 @@
   },
   "devDependencies": {
     "@emdash-cms/blocks": "1.8.0",
-    "@emdash-cms/plugin-cli": "^0.13.8",
+    "@emdash-cms/plugin-cli": "^0.13.9",
     "emdash": "1.8.0",
     "typescript": "^5.9.2",
     "vitest": "^3.2.4"

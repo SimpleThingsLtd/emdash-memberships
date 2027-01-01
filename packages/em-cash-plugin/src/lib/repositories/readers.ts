@@ -53,6 +53,14 @@ export interface ReadersRepository {
 	 * send a link at all, without revealing the answer).
 	 */
 	listByEmailKey(emailKey: string): Promise<ReaderRecord[]>;
+	/**
+	 * Records the locale the reader most recently signed in with, on every
+	 * record for a proved address (there can be more than one, decision 18).
+	 * Best-effort: a race loses to whichever write lands last, and is never
+	 * retried, because this is a display preference, not an accounting
+	 * figure. Does nothing for an address with no record yet.
+	 */
+	recordLocale(emailKey: string, locale: string): Promise<void>;
 }
 
 /** The record with `emailKey` brought in line with its `email`. */
@@ -286,6 +294,17 @@ export function createReadersRepository(collection: StorageCollection<ReaderReco
 				(left, right) =>
 					right.updatedAt.localeCompare(left.updatedAt) || right.id.localeCompare(left.id),
 			);
+		},
+
+		async recordLocale(emailKey, locale) {
+			for (const record of await this.listByEmailKey(emailKey)) {
+				if (record.locale === locale) continue;
+				const stored = await collection.getVersioned(record.id);
+				if (!stored || stored.value.locale === locale) continue;
+				// A lost race leaves the other writer's locale in place, which is
+				// fine: both are a real browser the reader just used.
+				await collection.compareAndSet(record.id, stored.revision, { ...stored.value, locale });
+			}
 		},
 	};
 }

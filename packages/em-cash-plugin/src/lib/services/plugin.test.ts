@@ -10,7 +10,7 @@ vi.mock("../config.js", async () => {
 import { getEmCashConfig } from "../config.js";
 import { createRepositories } from "../repositories/index.js";
 import { protectionRuleId } from "../repositories/rules.js";
-import { InMemoryKv, InMemoryStorageCollection } from "../test-utils.js";
+import { createTestStorage, InMemoryKv, InMemoryStorageCollection } from "../test-utils.js";
 import {
 	EM_CASH_SESSION_COOKIE,
 	type AnalyticsEventRecord,
@@ -385,7 +385,7 @@ describe("membership and plans routes", () => {
 		const plugin = createEmCashNativePlugin();
 		const result = await plugin.routes!.membership!.handler(routeContext() as never);
 
-		expect(result).toEqual({ isMember: false, signedIn: false, memberships: [], billingMemberships: [], stripeCheckoutAvailable: false });
+		expect(result).toEqual({ isMember: false, signedIn: false, memberships: [], billingMemberships: [], pendingRequests: [], stripeCheckoutAvailable: false });
 	});
 
 	it("lists plans through the plans route in the site currency", async () => {
@@ -433,6 +433,8 @@ describe("membership and plans routes", () => {
 					offers: [{ interval: "month", price: 9 }],
 					trialDays: null,
 					currency: "gbp",
+					kind: "paid",
+					requiresApproval: false,
 				},
 			],
 		});
@@ -444,7 +446,7 @@ describe("membership and plans routes", () => {
 
 		const result = await plugin.routes!.membership!.handler(ctx as never);
 
-		expect(result).toEqual({ isMember: false, signedIn: false, memberships: [], billingMemberships: [], stripeCheckoutAvailable: false });
+		expect(result).toEqual({ isMember: false, signedIn: false, memberships: [], billingMemberships: [], pendingRequests: [], stripeCheckoutAvailable: false });
 	});
 });
 
@@ -793,6 +795,21 @@ describe("sign-in route", () => {
 		).toEqual({ action: "complete", token: "abc" });
 	});
 
+	// Decision 19: the public `signin` route's "complete" action takes exactly
+	// `{ action, token }`. "Nothing else from the browser is read" -- not even
+	// a harmless-looking display preference such as a locale, which anyone who
+	// has (or guesses, or intercepts) a token could otherwise set by POSTing
+	// to this route directly, bypassing every origin check the theme applies
+	// to its own in-process call.
+	it("never accepts a locale on the public complete action", () => {
+		expect(
+			signInInputSchema.parse({ action: "complete", token: "abc", locale: "fr" }),
+		).toEqual({ action: "complete", token: "abc" });
+		expect(
+			signInInputSchema.safeParse({ action: "complete", token: "abc", locale: "fr" }).success,
+		).toBe(true);
+	});
+
 	it("sends the link after answering, and answers an unknown address the same way", async () => {
 		const send = vi.fn(async () => undefined);
 		const storage = await storageWithReader("known@example.com");
@@ -962,6 +979,73 @@ describe("sign-in route", () => {
 		).resolves.toBeDefined();
 	});
 
+	describe("signing out of other devices", () => {
+		async function twoSessionsForOneSubject(kv: InMemoryKv) {
+			const repositories = createRepositories({ storage: storageCollections(), kv });
+			const subjects = [{ subjectType: "user" as const, subjectId: "stripe:cus_both" }];
+			const thisDevice = await repositories.sessions.create({ subjects, expiresAt: null });
+			const otherDevice = await repositories.sessions.create({ subjects, expiresAt: null });
+			return { thisDevice, otherDevice };
+		}
+
+		it("revokes the other session and reissues a working cookie for this one", async () => {
+			const kv = new InMemoryKv();
+			const { thisDevice, otherDevice } = await twoSessionsForOneSubject(kv);
+
+			const result = await callSignIn(
+				signInContext({ action: "signout-others" }, { kv, cookie: `em_cash_session=${thisDevice.token}` }),
+			);
+
+			expect(result).toMatchObject({ ok: true });
+			const newToken = result.cookies![0]!.value;
+			expect(newToken).not.toBe(thisDevice.token);
+			const repositories = createRepositories({ storage: storageCollections(), kv });
+			expect(await repositories.sessions.get(otherDevice.token)).toBeNull();
+			expect(await repositories.sessions.get(thisDevice.token)).toBeNull();
+			expect(await repositories.sessions.get(newToken)).not.toBeNull();
+		});
+
+		it("is rejected over GET like every other signin action, and revokes nothing", async () => {
+			const kv = new InMemoryKv();
+			const { thisDevice, otherDevice } = await twoSessionsForOneSubject(kv);
+			const cookie = `em_cash_session=${thisDevice.token}`;
+
+			const refused = await overHttp("GET", { action: "signout-others" }, signInContext({ action: "signout-others" }, { kv, cookie }));
+			expect(refused).toEqual({ status: 405, data: null });
+
+			const repositories = createRepositories({ storage: storageCollections(), kv });
+			expect(await repositories.sessions.get(thisDevice.token)).not.toBeNull();
+			expect(await repositories.sessions.get(otherDevice.token)).not.toBeNull();
+		});
+
+		it("shares the per-client rate limit bucket pattern: its own bucket, separate from request and complete", async () => {
+			const kv = new InMemoryKv();
+			for (let attempt = 0; attempt < 10; attempt += 1) {
+				await callSignIn(signInContext({ action: "signout-others" }, { kv }));
+			}
+			await expect(callSignIn(signInContext({ action: "signout-others" }, { kv }))).rejects.toMatchObject({
+				status: 429,
+			});
+			// A full "signout-others" bucket does not touch "request" or "complete".
+			await expect(
+				callSignIn(signInContext({ action: "request", email: "fresh@example.com" }, { kv })),
+			).resolves.toBeDefined();
+			await expect(callSignIn(signInContext({ action: "complete", token: "x" }, { kv }))).resolves.toBeDefined();
+		});
+
+		it("answers plainly, with no cookie, for a browser with no session", async () => {
+			const result = await callSignIn(signInContext({ action: "signout-others" }));
+			expect(result.ok).toBe(false);
+			expect(result.cookies ?? []).toEqual([]);
+		});
+
+		it("drops anything the browser adds", () => {
+			expect(signInInputSchema.parse({ action: "signout-others", subjectId: "stripe:cus_victim" })).toEqual({
+				action: "signout-others",
+			});
+		});
+	});
+
 	it("refuses a bad token with no cookie", async () => {
 		const result = await callSignIn(signInContext({ action: "complete", token: "A".repeat(43) }));
 		expect(result).toEqual({
@@ -1001,6 +1085,72 @@ describe("admin status page", () => {
 			) as never,
 		);
 		expect(JSON.stringify(result)).not.toContain(warning);
+	});
+});
+
+describe("plans on request and joinable free plans: routes and admin pages", () => {
+	function fullContext(input: unknown, options: { cookie?: string; ip?: string | null; kv?: InMemoryKv; user?: { id: string; role: number } } = {}) {
+		return {
+			storage: createTestStorage(),
+			kv: options.kv ?? new InMemoryKv(),
+			input,
+			user: options.user,
+			request: new Request("https://example.com/_emdash/api/plugins/em-cash/free-plan", {
+				method: "POST",
+				headers: options.cookie ? { cookie: options.cookie } : {},
+			}),
+			requestMeta: { ip: options.ip ?? null },
+		};
+	}
+
+	it("declares the free-plan and membership-request routes public, POST only", () => {
+		const plugin = createEmCashNativePlugin();
+		for (const name of ["free-plan", "membership-request"] as const) {
+			expect(plugin.routes![name]).toMatchObject({ public: true, methods: ["POST"] });
+		}
+	});
+
+	it("rate limits the free-plan route per client, in its own bucket from checkout", async () => {
+		const plugin = createEmCashNativePlugin();
+		const call = (ctx: ReturnType<typeof fullContext>) => plugin.routes!["free-plan"]!.handler(ctx as never);
+		const kv = new InMemoryKv();
+		for (let attempt = 0; attempt < 10; attempt += 1) {
+			await expect(call(fullContext({ action: "join", ruleId: "does-not-exist" }, { ip: "203.0.113.5", kv }))).resolves.toBeDefined();
+		}
+		await expect(call(fullContext({ action: "join", ruleId: "does-not-exist" }, { ip: "203.0.113.5", kv }))).rejects.toMatchObject({
+			status: 429,
+			message: expect.stringMatching(/Too many free plan attempts/),
+		});
+		// A different bucket (checkout) for the same IP is unaffected.
+		await expect(
+			plugin.routes!.checkout!.handler(fullContext({ action: "finalize", sessionId: "cs_test_abc" }, { ip: "203.0.113.5", kv }) as never),
+		).resolves.toBeDefined();
+	});
+
+	it("rate limits the membership-request route per client, separately from free-plan", async () => {
+		const plugin = createEmCashNativePlugin();
+		const call = (ctx: ReturnType<typeof fullContext>) => plugin.routes!["membership-request"]!.handler(ctx as never);
+		const kv = new InMemoryKv();
+		for (let attempt = 0; attempt < 10; attempt += 1) {
+			await expect(call(fullContext({ action: "apply", ruleId: "does-not-exist" }, { ip: "203.0.113.9", kv }))).resolves.toBeDefined();
+		}
+		await expect(call(fullContext({ action: "apply", ruleId: "does-not-exist" }, { ip: "203.0.113.9", kv }))).rejects.toMatchObject({
+			status: 429,
+			message: expect.stringMatching(/Too many plan application attempts/),
+		});
+	});
+
+	it("refuses an anonymous or a non-administrator free-plan admin page, and lists /free-plans and /members/requests on the admin pages list", async () => {
+		const { emCashAdminPages } = await import("./plugin.js");
+		expect(emCashAdminPages.map((page) => page.path)).toEqual(expect.arrayContaining(["/free-plans", "/members/requests"]));
+		const plugin = createEmCashNativePlugin();
+		const adminCall = (page: string, user?: { id: string; role: number }) =>
+			plugin.routes!.admin!.handler(fullContext({ type: "page_load", page }, { user }) as never);
+		await expect(adminCall("/free-plans")).rejects.toMatchObject({ status: 403 });
+		await expect(adminCall("/free-plans", { id: "editor", role: 40 })).rejects.toMatchObject({ status: 403 });
+		await expect(adminCall("/free-plans", { id: "owner", role: 50 })).resolves.toBeDefined();
+		await expect(adminCall("/members/requests")).rejects.toMatchObject({ status: 403 });
+		await expect(adminCall("/members/requests", { id: "owner", role: 50 })).resolves.toBeDefined();
 	});
 });
 

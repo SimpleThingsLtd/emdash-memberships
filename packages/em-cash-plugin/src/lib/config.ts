@@ -52,6 +52,7 @@ export const emCashConfigSchema = z.object({
 	EM_CASH_IMPORT_BATCH_SIZE: z.string().trim().optional(),
 	EM_CASH_REQUIRE_TERMS: z.string().trim().optional(),
 	EM_CASH_TERMS_MESSAGE: z.string().trim().optional(),
+	EM_CASH_SIGN_OUT_ENDED_SUBSCRIPTIONS: z.string().trim().optional(),
 	// Checked by parseSeedPlans, which reports a bad value on the status page
 	// instead of failing startup.
 	EM_CASH_SEED_PLANS: z.string().optional(),
@@ -60,6 +61,8 @@ export const emCashConfigSchema = z.object({
 	EM_CASH_EMAILS: z.string().optional(),
 	EM_CASH_OWNER_EMAILS: z.string().optional(),
 	EM_CASH_WELCOME_PATH: z.string().optional(),
+	EM_CASH_READER_LOCALE: z.string().trim().optional(),
+	EM_CASH_ACCESS_ENDING_DAYS: z.string().trim().optional(),
 });
 
 export const DEFAULT_SUBSCRIPTION_GRACE_DAYS = 3;
@@ -94,6 +97,29 @@ function parseGraceDays(value: string | undefined): number {
  */
 function parseCurrency(value: string | undefined): string {
 	return value ? value.toLowerCase() : DEFAULT_CURRENCY;
+}
+
+export const DEFAULT_READER_LOCALE = "en";
+
+/**
+ * A plain language tag ("fr", "pt-BR"), lower-cased, or the default when
+ * unset or not shaped like one. Not checked against the locales shipped in
+ * `lib/ui/locale`: an unrecognised one simply renders as English, the same
+ * way an unrecognised `locale` component prop does.
+ */
+export function parseReaderLocale(value: string | undefined): string {
+	const trimmed = value?.trim().toLowerCase();
+	return trimmed && /^[a-z]{2}(?:-[a-z0-9]+)*$/.test(trimmed) ? trimmed : DEFAULT_READER_LOCALE;
+}
+
+export const DEFAULT_ACCESS_ENDING_DAYS = 3;
+
+/** Whole days from 0 to 90. Anything else falls back to the default. */
+export function parseAccessEndingDays(value: string | undefined): number {
+	if (value === undefined || value === "") return DEFAULT_ACCESS_ENDING_DAYS;
+	const parsed = Number(value);
+	if (!Number.isInteger(parsed) || parsed < 0 || parsed > 90) return DEFAULT_ACCESS_ENDING_DAYS;
+	return parsed;
 }
 
 export const DEFAULT_SIGNIN_PATH = "/account";
@@ -309,6 +335,9 @@ export function resolveEmCashConfig(
 		seedPlans: seedPlans.plans,
 		seedPlansError: seedPlans.error,
 		membershipEmails: parseMembershipEmailSettings(parsed),
+		signOutEndedSubscriptions: parseBooleanFlag(parsed.EM_CASH_SIGN_OUT_ENDED_SUBSCRIPTIONS),
+		readerLocale: parseReaderLocale(parsed.EM_CASH_READER_LOCALE),
+		accessEndingDays: parseAccessEndingDays(parsed.EM_CASH_ACCESS_ENDING_DAYS),
 	};
 }
 

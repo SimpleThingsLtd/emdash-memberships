@@ -187,7 +187,7 @@ describe("a buyer who types another reader's email at checkout", () => {
 			request: asAttacker("https://example.com/membership", cookie),
 		});
 
-		expect(status).toEqual({ isMember: false, signedIn: true, memberships: [], billingMemberships: [] });
+		expect(status).toEqual({ isMember: false, signedIn: true, memberships: [], billingMemberships: [], pendingRequests: [] });
 	});
 
 	it("cannot open the other reader's billing portal", async () => {

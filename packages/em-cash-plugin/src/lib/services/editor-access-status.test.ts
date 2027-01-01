@@ -1,4 +1,23 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+/** Translation-group fallback reads `ec_<collection>` directly; see content-translations.test.ts. */
+const translationRows = vi.hoisted(() => ({ value: [] as Array<{ slug: string | null }> }));
+vi.mock("emdash/runtime", () => ({
+	getDb: async () => ({
+		withTables: () => ({
+			dynamic: { table: (name: string) => ({ as: () => ({ __table: name }) }) },
+			selectFrom: () => {
+				const builder = {
+					select: () => builder,
+					where: () => builder,
+					limit: () => builder,
+					execute: async () => translationRows.value,
+				};
+				return builder;
+			},
+		}),
+	}),
+}));
 
 import { createTestConfig, createTestRepositories } from "../test-utils.js";
 import { resolveEditorAccessStatus } from "./editor-access-status.js";
@@ -153,5 +172,67 @@ describe("resolveEditorAccessStatus", () => {
 				rulesHref: expect.stringContaining(`edit_rule=${encodeURIComponent(status.siteRule!.id)}`),
 			}),
 		]);
+	});
+
+	describe("direct protection following a translation group", () => {
+		it("reports a translation's direct rule as inherited, not as this entry's own", async () => {
+			const repositories = createTestRepositories();
+			await repositories.rules.create(createRule({ scopeType: "content", scopeKey: "posts/hello-world", priceUsd: 0.05 }));
+			translationRows.value = [{ slug: "hello-world" }];
+
+			const status = await resolveEditorAccessStatus({
+				repositories,
+				config: createTestConfig({ demoProtectedContentIds: [] }),
+				collection: "posts",
+				slug: "bonjour",
+				title: "Bonjour",
+				entryId: "entry-fr",
+				translationGroup: "group-1",
+			});
+
+			expect(status.state).toBe("inherited_translation");
+			expect(status.priceLabel).toBe("$0.05");
+			expect(status.sourceLabel).toContain("posts/hello-world");
+			expect(status.summary).toContain("posts/hello-world");
+			expect(status.actions.map((action) => action.label)).toEqual([
+				"Set a different price for this post",
+				"Edit the translation's price",
+			]);
+		});
+
+		it("does not fall back without an entry ID (an older caller that sends only a slug)", async () => {
+			const repositories = createTestRepositories();
+			await repositories.rules.create(createRule({ scopeType: "content", scopeKey: "posts/hello-world", priceUsd: 0.05 }));
+			translationRows.value = [{ slug: "hello-world" }];
+
+			const status = await resolveEditorAccessStatus({
+				repositories,
+				config: createTestConfig({ demoProtectedContentIds: [] }),
+				collection: "posts",
+				slug: "bonjour",
+				title: "Bonjour",
+			});
+
+			expect(status.state).toBe("free");
+		});
+
+		it("still prefers this entry's own direct rule over a translation's", async () => {
+			const repositories = createTestRepositories();
+			await repositories.rules.create(createRule({ scopeType: "content", scopeKey: "posts/hello-world", priceUsd: 0.05 }));
+			await repositories.rules.create(createRule({ scopeType: "content", scopeKey: "posts/bonjour", priceUsd: 0.09 }));
+
+			const status = await resolveEditorAccessStatus({
+				repositories,
+				config: createTestConfig({ demoProtectedContentIds: [] }),
+				collection: "posts",
+				slug: "bonjour",
+				title: "Bonjour",
+				entryId: "entry-fr",
+				translationGroup: "group-1",
+			});
+
+			expect(status.state).toBe("direct");
+			expect(status.priceLabel).toBe("$0.09");
+		});
 	});
 });

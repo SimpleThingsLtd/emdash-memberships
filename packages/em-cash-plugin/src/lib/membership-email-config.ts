@@ -35,9 +35,11 @@ export const noticeKinds = [
 	"member.gift_received", "member.gift_redeemed", "member.gift_bought", "member.gift_redeem_reminder", "member.gift_ending",
 	"member.founding_launch_soon", "member.founding_launch", "member.founding_reminder", "member.founding_ended",
 	"member.team_invited", "member.team_changed",
+	/** Plans on request: a paid plan's application was approved, so the reader can now check out. */
+	"member.plan_approved",
 ] as const;
 export type MembershipNoticeKind = (typeof noticeKinds)[number];
-export type ScheduledEmailKind = "member.trial_ending" | "member.win_back" | MembershipNoticeKind;
+export type ScheduledEmailKind = "member.trial_ending" | "member.win_back" | "member.access_ending" | MembershipNoticeKind;
 export type MembershipEmailKind = `${MembershipEmailAudience}.${MembershipEmailEvent}` | ScheduledEmailKind;
 
 export const MAX_OWNER_EMAILS = 5;
@@ -61,6 +63,9 @@ export const MEMBERSHIP_EMAIL_DEFAULTS: Readonly<Record<MembershipEmailKind, boo
 		"owner.renewal_paid": false,
 		"member.trial_ending": true,
 		"member.win_back": true,
+		// Off by default: a new reminder email a site upgrading from 0.6.2 has
+		// not asked for, the same way member.payment_failed is off (decision 31).
+		"member.access_ending": false,
 		"member.gift_received": true,
 		"member.gift_redeemed": true,
 		"member.gift_bought": true,
@@ -72,6 +77,9 @@ export const MEMBERSHIP_EMAIL_DEFAULTS: Readonly<Record<MembershipEmailKind, boo
 		"member.founding_ended": true,
 		"member.team_invited": true,
 		"member.team_changed": true,
+		// Nothing is sent until a publisher marks a plan as needing approval, so
+		// this is safe to default on for sites upgrading from 0.6.2.
+		"member.plan_approved": true,
 	});
 
 export const membershipEmailKinds = Object.keys(MEMBERSHIP_EMAIL_DEFAULTS) as MembershipEmailKind[];

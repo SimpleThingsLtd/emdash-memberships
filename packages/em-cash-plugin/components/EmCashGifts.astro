@@ -1,31 +1,59 @@
 ---
+import { readerDefaultLocale, readerMessages, resolveReaderLocale } from "../dist/site.js";
 import EmCashPurchaseVerification from "./EmCashPurchaseVerification.astro";
-interface Props { signInPath?: string }
-const { signInPath = "/account?purchase=1&from=%2Fmembership%2Fgifts" } = Astro.props;
+interface Props {
+	signInPath?: string;
+	/** Overrides the reader's locale. See `EmCashPaywall`'s `locale` prop. */
+	locale?: string;
+}
+const { signInPath = "/account?purchase=1&from=%2Fmembership%2Fgifts", locale: localeOverride } = Astro.props;
+const locale = resolveReaderLocale({
+	override: localeOverride,
+	astroLocale: Astro.currentLocale,
+	siteDefaultLocale: readerDefaultLocale(),
+});
+const t = readerMessages(locale).gifts;
+const shared = readerMessages(locale).shared;
+// Only the strings the client script needs, read off the root element so
+// the (TypeScript) module script below stays plain JS at the call sites.
+const scriptMessages = {
+	paymentReceived: t.paymentReceived,
+	draftReady: t.draftReady,
+	offersUnavailable: t.offersUnavailable,
+	verifyThenContinue: t.verifyThenContinue,
+	verifyThenRedeem: t.verifyThenRedeem,
+	redeemed: t.redeemed,
+	requestFailed: t.requestFailed,
+	offerOptionLabel: t.offerOptionLabel,
+	foundingDuration: t.foundingDuration,
+	daysDuration: t.daysDuration,
+	offerEnded: shared.offerEnded,
+	placesAvailable: shared.placesAvailable,
+};
 ---
-<section class="em-cash-membership" data-em-cash-gifts>
-	<h2>Gift and founding memberships</h2>
-	<p>Buy access for someone else or claim a gift code using a verified email.</p>
-	<p><a href={signInPath}>Verify your email or sign in</a></p>
+<section class="em-cash-membership" data-em-cash-gifts data-messages={JSON.stringify(scriptMessages)}>
+	<h2>{t.heading}</h2>
+	<p>{t.intro}</p>
+	<p><a href={signInPath}>{t.verifyOrSignIn}</a></p>
 	<form data-gift-buy>
-		<label>Membership <select name="offerId" required></select></label>
-		<label data-promotion hidden>Promotion code (optional) <input name="promotionCode" maxlength="48" autocomplete="off" /></label>
+		<label>{t.membershipLabel} <select name="offerId" required></select></label>
+		<label data-promotion hidden>{shared.promotionCodeLabel} <input name="promotionCode" maxlength="48" autocomplete="off" /></label>
 		<label data-gift-only>
-			Recipient email (optional)
+			{t.recipientEmailLabel}
 			<input type="email" name="recipient" />
-			<small>Leave blank to receive a gift link you can share yourself.</small>
+			<small>{t.recipientEmailHint}</small>
 		</label>
-		<label data-gift-only>Recipient name (optional) <input name="recipientName" maxlength="100" /></label>
-		<label data-gift-only>Personal message <textarea name="message" maxlength="500"></textarea></label>
-		<label data-gift-only>Delivery or activation date and time (optional) <input type="datetime-local" name="deliveryAt" /></label>
-		<button type="submit">Continue to payment</button>
+		<label data-gift-only>{t.recipientNameLabel} <input name="recipientName" maxlength="100" /></label>
+		<label data-gift-only>{t.personalMessageLabel} <textarea name="message" maxlength="500"></textarea></label>
+		<label data-gift-only>{t.deliveryAtLabel} <input type="datetime-local" name="deliveryAt" /></label>
+		<button type="submit">{t.continueToPayment}</button>
 	</form>
 	<form data-gift-redeem>
-		<h3>Redeem a membership</h3>
-		<label>Gift code <input name="code" required autocomplete="off" maxlength="43" /></label>
-		<button type="submit">Redeem</button>
+		<h3>{t.redeemHeading}</h3>
+		<label>{t.giftCodeLabel} <input name="code" required autocomplete="off" maxlength="43" /></label>
+		<button type="submit">{t.redeem}</button>
 	</form>
-	<EmCashPurchaseVerification returnPath="/membership/gifts" message="Verify your email to buy or redeem this membership." />
+	<EmCashPurchaseVerification returnPath="/membership/gifts" message={t.verificationMessage} locale={locale} />
 	<p aria-live="polite" role="status" data-gift-status></p>
 </section>
 <script>
@@ -36,6 +64,24 @@ const { signInPath = "/account?purchase=1&from=%2Fmembership%2Fgifts" } = Astro.
 		recipientName?: string;
 		message: string;
 		deliveryAt: string;
+	}
+	interface GiftMessages {
+		paymentReceived: string;
+		draftReady: string;
+		offersUnavailable: string;
+		verifyThenContinue: string;
+		verifyThenRedeem: string;
+		redeemed: string;
+		requestFailed: string;
+		offerOptionLabel: string;
+		foundingDuration: string;
+		daysDuration: string;
+		offerEnded: string;
+		placesAvailable: string;
+	}
+	function fill(template: string, vars: Record<string, string | number>): string {
+		return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) =>
+			Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : match);
 	}
 	const codeKey = "emdash-gift-code";
 	const draftKey = "emdash-gift-draft";
@@ -66,7 +112,7 @@ const { signInPath = "/account?purchase=1&from=%2Fmembership%2Fgifts" } = Astro.
 		} catch { /* A new purchase still works with storage disabled. */ }
 		return id;
 	}
-	async function call(body: unknown) {
+	async function call(body: unknown, requestFailed: string) {
 		const response = await fetch("/_emdash/api/plugins/em-cash/gifts", {
 			method: "POST", headers: { "Content-Type": "application/json", "X-EmDash-Request": "1" }, body: JSON.stringify(body),
 		});
@@ -75,11 +121,12 @@ const { signInPath = "/account?purchase=1&from=%2Fmembership%2Fgifts" } = Astro.
 			if (result.error?.code === "GIFT_OFFER_CHANGED") {
 				try { sessionStorage.removeItem("emdash-gift-attempt"); } catch { /* Storage is optional. */ }
 			}
-			throw new Error(result.error?.message ?? "Membership request could not be completed.");
+			throw new Error(result.error?.message ?? requestFailed);
 		}
 		return result.data;
 	}
 	for (const root of document.querySelectorAll<HTMLElement>("[data-em-cash-gifts]")) {
+		const messages: GiftMessages = JSON.parse(root.getAttribute("data-messages") ?? "{}");
 		const buy = root.querySelector<HTMLFormElement>("[data-gift-buy]")!;
 		const redeem = root.querySelector<HTMLFormElement>("[data-gift-redeem]")!;
 		const verify = root.querySelector<HTMLFormElement>("[data-em-cash-purchase-verification]")!;
@@ -94,7 +141,7 @@ const { signInPath = "/account?purchase=1&from=%2Fmembership%2Fgifts" } = Astro.
 		}
 		code.value = queryCode ?? recall<string>(codeKey) ?? "";
 		if (params.get("payment") === "received") {
-			status.textContent = "Payment received. We will email your receipt once confirmed.";
+			status.textContent = messages.paymentReceived;
 			clear(draftKey);
 			try { sessionStorage.removeItem("emdash-gift-attempt"); } catch { /* Storage is optional. */ }
 		}
@@ -105,17 +152,17 @@ const { signInPath = "/account?purchase=1&from=%2Fmembership%2Fgifts" } = Astro.
 		}
 		async function initialise() {
 			try {
-				const data = await call({ action: "list" });
+				const data = await call({ action: "list" }, messages.requestFailed);
 				buy.hidden = data.offers.length === 0;
 				for (const offer of data.offers) {
 					const price = new Intl.NumberFormat(undefined, { style: "currency", currency: data.currency }).format(offer.price);
-					const duration = offer.kind === "founding" ? "early access until paid launch" : `${offer.durationDays} days`;
-					const option = new Option(`${offer.name} — ${price}, ${duration}`, offer.id);
+					const duration = offer.kind === "founding" ? messages.foundingDuration : fill(messages.daysDuration, { days: offer.durationDays });
+					const option = new Option(fill(messages.offerOptionLabel, { name: offer.name, price, duration }), offer.id);
 					const availability = offer.availability;
-					if (availability?.ended) option.text += " · offer ended";
+					if (availability?.ended) option.text += ` · ${messages.offerEnded}`;
 					else {
-						if (availability?.remaining != null) option.text += ` · ${availability.remaining} places available`;
-						if (availability?.endsAt) option.text += ` · ends ${new Date(availability.endsAt).toLocaleString()}`;
+						if (availability?.remaining != null) option.text += ` · ${fill(messages.placesAvailable, { count: availability.remaining })}`;
+						if (availability?.endsAt) option.text += ` · ${new Date(availability.endsAt).toLocaleString()}`;
 					}
 					option.dataset.codes = String(offer.promotionCodes === true);
 					option.dataset.kind = offer.kind;
@@ -128,7 +175,7 @@ const { signInPath = "/account?purchase=1&from=%2Fmembership%2Fgifts" } = Astro.
 						const field = buy.elements.namedItem(key) as HTMLInputElement | HTMLTextAreaElement;
 						field.value = draft[key] ?? "";
 					}
-					status.textContent = "Your gift details are ready. Continue to payment when you have verified your email.";
+					status.textContent = messages.draftReady;
 				} else if (draft) clear(draftKey);
 				const update = () => {
 					const founding = select.selectedOptions[0]?.dataset.kind === "founding";
@@ -139,7 +186,7 @@ const { signInPath = "/account?purchase=1&from=%2Fmembership%2Fgifts" } = Astro.
 				update();
 			} catch {
 				buy.hidden = true;
-				status.textContent = "Membership offers are unavailable at present.";
+				status.textContent = messages.offersUnavailable;
 			}
 		}
 		void initialise();
@@ -162,10 +209,10 @@ const { signInPath = "/account?purchase=1&from=%2Fmembership%2Fgifts" } = Astro.
 					...(draft.recipient.trim() && draft.recipientName ? { recipientName: draft.recipientName } : {}),
 					...(draft.promotionCode ? { promotionCode: draft.promotionCode } : {}),
 					...(draft.deliveryAt ? { deliveryAt: new Date(draft.deliveryAt).toISOString() } : {}) };
-				const data = await call({ ...payload, attemptId: await purchaseAttempt(payload) });
+				const data = await call({ ...payload, attemptId: await purchaseAttempt(payload) }, messages.requestFailed);
 				if (data.verificationRequired) {
 					remember(draftKey, draft);
-					showVerification("Verify your email, then return here to continue with your gift details.");
+					showVerification(messages.verifyThenContinue);
 					button.disabled = false;
 					return;
 				}
@@ -182,15 +229,15 @@ const { signInPath = "/account?purchase=1&from=%2Fmembership%2Fgifts" } = Astro.
 			button.disabled = true;
 			try {
 				if (/^[A-Za-z0-9_-]{43}$/.test(code.value)) remember(codeKey, code.value);
-				const data = await call({ action: "redeem", code: code.value });
+				const data = await call({ action: "redeem", code: code.value }, messages.requestFailed);
 				if (data.verificationRequired) {
-					showVerification("Verify the email you will use for this membership, then return here to redeem the code.");
+					showVerification(messages.verifyThenRedeem);
 					return;
 				}
 				if (data.redeemed) {
 					clear(codeKey);
 					code.value = "";
-					status.textContent = "Your membership has been redeemed. Visit your account to see access details.";
+					status.textContent = messages.redeemed;
 				}
 			} catch (error) { status.textContent = (error as Error).message; }
 			finally { button.disabled = false; }

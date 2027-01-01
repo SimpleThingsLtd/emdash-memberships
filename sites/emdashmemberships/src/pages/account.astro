@@ -1,0 +1,144 @@
+---
+import {
+  completeSignIn, EM_CASH_SIGNIN_TOKEN_PARAM, ensureReaderCookie, formatMoney,
+  getMembershipStatus, isSameSitePost, membershipOfferPreference, requestSignInLink, returnPathname, signOut,
+} from "@simplethingsltd/emdash-memberships/site";
+import { getEmDashEntry } from "emdash";
+import EmCashMembership from "@simplethingsltd/emdash-memberships/components/EmCashMembership.astro";
+import EmCashSignInCheck from "@simplethingsltd/emdash-memberships/components/EmCashSignInCheck.astro";
+import EmCashBillingChanges from "@simplethingsltd/emdash-memberships/components/EmCashBillingChanges.astro";
+import EmCashTeams from "@simplethingsltd/emdash-memberships/components/EmCashTeams.astro";
+import FieldNotes from "../layouts/FieldNotes.astro";
+import { privateHeaders, setReaderCookies, storyPath } from "../lib/reader";
+
+Astro.cache.set(false);
+for (const [name, value] of Object.entries(privateHeaders)) Astro.response.headers.set(name, value);
+const isPost = Astro.request.method === "POST";
+if (isPost && !isSameSitePost(Astro.request)) {
+  return new Response("Cross-site form submissions are forbidden", { status: 403, headers: privateHeaders });
+}
+const reader = ensureReaderCookie(Astro.request);
+if (reader) setReaderCookies(Astro.cookies, [reader]);
+const from = returnPathname(Astro.url.searchParams.get("from"));
+const purchase = Astro.url.searchParams.get("purchase") === "1";
+const returnTo = from === "/" ? (purchase ? "/membership" : "/account") : from;
+const formUrl = new URL("/account", Astro.url);
+if (from !== "/") formUrl.searchParams.set("from", from);
+if (purchase) formUrl.searchParams.set("purchase", "1");
+const formAction = formUrl.pathname + formUrl.search;
+const redirect = (location: string) => new Response(null, {
+  status: 303, headers: { ...privateHeaders, Location: location },
+});
+const form = isPost ? await Astro.request.formData().catch(() => null) : null;
+const formText = (name: string) => {
+  const value = form?.get(name);
+  return typeof value === "string" ? value : "";
+};
+let notice = "";
+switch (form?.get("intent")) {
+  case "signup":
+  case "request-purchase":
+  case "request-link": {
+    const signup = !purchase && formText("intent") === "signup";
+    const articleSlug = signup && /^\/posts\/([^/]+)\/?$/.exec(from)?.[1];
+    let origin;
+    if (articleSlug) {
+      const { entry, isPreview, cacheHint } = await getEmDashEntry("posts", articleSlug);
+      Astro.cache.set(cacheHint);
+      Astro.cache.set(false);
+      if (entry && !isPreview) origin = { collection: "posts", entryId: entry.data.id, slug: entry.id };
+    }
+    const purpose = purchase || formText("intent") === "request-purchase" ? "purchase" : signup ? "signup" : "signin";
+    const result = await requestSignInLink({
+      request: Astro.request, email: formText("email"),
+      returnPath: returnTo, purpose,
+      website: formText("website"), humanToken: formText("cf-turnstile-response"), origin,
+    });
+    notice = result.message;
+    break;
+  }
+  case "complete": {
+    const result = await completeSignIn({ request: Astro.request, token: formText("token") });
+    if (result.ok) {
+      setReaderCookies(Astro.cookies, result.cookies);
+      const path = returnPathname(result.returnPath);
+      return redirect(path === "/" ? "/account" : path);
+    }
+    notice = result.message;
+    break;
+  }
+  case "signout": {
+    const result = await signOut(Astro.request);
+    setReaderCookies(Astro.cookies, result.cookies);
+    return redirect("/account");
+  }
+}
+const rawToken = Astro.url.searchParams.get(EM_CASH_SIGNIN_TOKEN_PARAM);
+const token = !isPost && rawToken && rawToken.length <= 512 ? rawToken : null;
+const status = await getMembershipStatus(Astro.request);
+const offerIntent = form?.get("intent");
+const offers = status.signedIn ? await membershipOfferPreference(Astro.request,
+  offerIntent === "offers-opt-in" ? true : offerIntent === "offers-opt-out" ? false : undefined) : null;
+const dates = new Intl.DateTimeFormat("en-GB", { dateStyle: "long", timeZone: "UTC" });
+const given = status.memberships.filter(m => m.granted || m.teamSeat);
+const statusLabels: Record<string, string> = { active: "Active", trialing: "On trial", past_due: "Payment overdue", canceled: "Cancelled" };
+---
+<FieldNotes card="account" title="Your Field Notes account" description="Sign in by email to read Field Notes or manage your subscription.">
+  <h1>{token ? "Finish signing in" : status.signedIn ? "Your Field Notes account" : purchase ? "Verify your email" : "Sign in to Field Notes"}</h1>
+  {notice && <p class="notice" role="status">{notice}</p>}
+  {token ? (
+    <form class="reader-form" method="post" action={formAction}>
+      <p>Confirm your email address to sign in on this device.</p>
+      <input type="hidden" name="intent" value="complete" />
+      <input type="hidden" name="token" value={token} />
+      <button class="submit" type="submit">Sign in</button>
+    </form>
+  ) : status.signedIn ? (
+    <>
+      {!status.isMember && !status.billingMemberships.length && <p>You have no active membership.</p>}
+      {given.map(m => <section class="membership-card">
+        <h2>{m.name ?? "Reader membership"}</h2>
+        <p>{m.teamSeat ? "Your team membership gives you access" : m.canLeave ? "You joined this free plan" : "The publisher gave you access"}{m.paidThrough ? ` until ${dates.format(new Date(m.paidThrough))}` : ""}.</p>
+        {m.canLeave && <EmCashMembership canLeave returnPath="/account" ruleId={m.ruleId} />}
+      </section>)}
+      {status.billingMemberships.map(m => <section class="membership-card">
+        <h2>{m.name ?? "Reader membership"}</h2>
+        <p>{statusLabels[m.status] ?? m.status}{m.price !== null && m.interval && ` · ${formatMoney(m.price, m.currency)} a ${m.interval}`}</p>
+        {m.paidThrough && <p>{m.cancelAtPeriodEnd ? "Ends on" : "Paid through"} {dates.format(new Date(m.paidThrough))}.</p>}
+        <EmCashMembership label="Manage billing" text="" returnPath="/account" ruleId={m.ruleId} membershipKey={m.membershipKey} />
+      </section>)}
+      <EmCashBillingChanges submittedForm={form} action={formAction} />
+      {offers?.available && <section class="membership-card">
+        <h2>Membership offer emails</h2>
+        <p>{offers.enabled ? "You have opted in to invitations to rejoin Field Notes." : "You can opt in to an invitation to rejoin after your membership ends."}</p>
+        <form method="post" action={formAction}>
+          <button class="submit" type="submit" name="intent" value={offers.enabled ? "offers-opt-out" : "offers-opt-in"}>
+            {offers.enabled ? "Turn off membership offers" : "Receive membership offers"}
+          </button>
+        </form>
+      </section>}
+      <p>{status.isMember ? <a href={storyPath}>Read the full article</a> : <a href="/membership">See the Field Notes plan</a>}</p>
+      <form method="post" action="/account">
+        <input type="hidden" name="intent" value="signout" />
+        <button class="submit" type="submit">Sign out</button>
+      </form>
+    </>
+  ) : (
+    <>
+      <p class="deck">{purchase ? "Enter the email address you want to use for Field Notes. Confirm the link we send, then choose your subscription." : "We'll email you a link to confirm your address. You can use it once."}</p>
+      <form class="reader-form" method="post" action={formAction}>
+        <label for="member-email">Email address</label>
+        <input id="member-email" type="email" name="email" autocomplete="email" maxlength="254" required />
+        <EmCashSignInCheck />
+        <noscript><p class="challenge-help">Enable JavaScript to complete the verification check before requesting a link.</p></noscript>
+        <button class="submit" type="submit" name="intent" value={purchase ? "request-purchase" : "request-link"}>{purchase ? "Email me a verification link" : "Email me a sign-in link"}</button>
+        {!purchase && <button class="submit" type="submit" name="intent" value="signup">Create a free reader account</button>}
+      </form>
+    </>
+  )}
+  <EmCashTeams />
+</FieldNotes>
+<style>
+  .challenge-help { display: none; }
+  :global(.cf-turnstile) ~ noscript .challenge-help { display: block; }
+</style>

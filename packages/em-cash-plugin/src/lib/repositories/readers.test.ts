@@ -189,6 +189,33 @@ describe("createReadersRepository", () => {
 		expect(await readers.listByEmailKey("not an address")).toEqual([]);
 	});
 
+	it("recordLocale sets the locale on every record sharing the proved address", async () => {
+		const readers = createRepository();
+		await readers.recordPurchase({ email: "reader@example.com", stripeCustomerId: "cus_one", wallet: null, amountUsd: 3 });
+		await readers.recordPurchase({ email: "reader@example.com", stripeCustomerId: "cus_two", wallet: null, amountUsd: 3 });
+
+		await readers.recordLocale("reader@example.com", "fr");
+
+		const found = await readers.listByEmailKey("reader@example.com");
+		expect(found).toHaveLength(2);
+		expect(found.every((reader) => reader.locale === "fr")).toBe(true);
+	});
+
+	it("recordLocale does nothing for an address with no record", async () => {
+		const readers = createRepository();
+		await expect(readers.recordLocale("nobody@example.com", "fr")).resolves.toBeUndefined();
+		expect(await readers.listAll()).toEqual([]);
+	});
+
+	it("recordLocale overwrites an older locale as the reader signs in again", async () => {
+		const readers = createRepository();
+		await readers.recordPurchase({ email: "reader@example.com", stripeCustomerId: "cus_one", wallet: null, amountUsd: 3 });
+		await readers.recordLocale("reader@example.com", "fr");
+		await readers.recordLocale("reader@example.com", "de");
+		const [reader] = await readers.listByEmailKey("reader@example.com");
+		expect(reader?.locale).toBe("de");
+	});
+
 	it("finds a record written before email keys existed when its email is already normal", async () => {
 		const collection = new InMemoryStorageCollection<ReaderRecord>();
 		await collection.put("old", {

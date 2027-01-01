@@ -4,8 +4,9 @@ import { isActiveEntitlement } from "../entitlement-match.js";
 import { teamEntitlements } from "./teams.js";
 import type { EmCashRepositories } from "../repositories/index.js";
 import { compareRulesByAge } from "../repositories/rules.js";
-import { isSubscriptionRule, subscriptionOffers } from "../subscription-plans.js";
+import { isFreePlanRule, isMembershipRule, subscriptionOffers } from "../subscription-plans.js";
 import { isLiveGrant } from "./grants.js";
+import { emailKeyFromMemberSubjectId } from "../email.js";
 import { sessionSubjects } from "./reader-session.js";
 import { billingMembershipKey, sessionBillingRecords } from "./billing-memberships.js";
 import {
@@ -29,7 +30,7 @@ export function isPlanRule(
 ): rule is RuleRecord & { scopeType: "site" | "collection" } {
 	return (
 		!rule.requiredPlanId &&
-		isSubscriptionRule(rule) &&
+		isMembershipRule(rule) &&
 		(rule.scopeType === "site" || rule.scopeType === "collection")
 	);
 }
@@ -53,6 +54,8 @@ export function toMembershipPlan(rule: RuleRecord, currency: string): Membership
 		trialDays:
 			typeof rule.trialDays === "number" && rule.trialDays > 0 ? Math.floor(rule.trialDays) : null,
 		currency,
+		kind: isFreePlanRule(rule) ? "free" : "paid",
+		requiresApproval: rule.requiresApproval === true,
 	};
 }
 
@@ -68,7 +71,11 @@ export async function listMembershipPlans(input: {
 	config: Pick<EmCashConfig, "currency"> &
 		Partial<Pick<EmCashConfig, "stripeSecretKey" | "stripeAllowPromotionCodes">>;
 }): Promise<MembershipPlan[]> {
-	const rules = await input.repositories.rules.listByModel("subscription");
+	const [subscriptionRules, freeRules] = await Promise.all([
+		input.repositories.rules.listByModel("subscription"),
+		input.repositories.rules.listByModel("free"),
+	]);
+	const rules = [...subscriptionRules, ...freeRules];
 	const plans = rules
 		.filter(isPlanRule)
 		.sort(
@@ -128,6 +135,7 @@ function toGrantedMembershipSummary(
 	ruleId: string,
 	currency: string,
 	name: string | null,
+	canLeave: boolean,
 ): MembershipSummary {
 	return {
 		ruleId,
@@ -141,9 +149,28 @@ function toGrantedMembershipSummary(
 		paidThrough: entitlement.expiresAt,
 		cancelAtPeriodEnd: false,
 		granted: entitlement.source === "grant" && !entitlement.gift,
+		...(canLeave ? { canLeave: true } : {}),
 		...(entitlement.borrowedTeamSeats ? { teamSeat: true, teamSeats: entitlement.borrowedTeamSeats } : {}),
 		...(entitlement.gift ? { oneTimeKind: entitlement.gift.kind } : {}),
 	};
+}
+
+/**
+ * A free plan the reader joined themselves (not an admin hand-grant, a gift,
+ * complimentary time or a team seat): `grantMembership` records that with
+ * no acting admin. It is the only kind of grant a reader can leave on their
+ * own, from the account page.
+ */
+function isSelfJoinedFreePlan(entitlement: EntitlementRecord, rule: RuleRecord | undefined): boolean {
+	return (
+		rule?.model === "free" &&
+		entitlement.source === "grant" &&
+		!entitlement.gift &&
+		!entitlement.compTime &&
+		!entitlement.complimentaryTeam &&
+		!entitlement.importBatchId &&
+		(entitlement.grantedBy ?? null) === null
+	);
 }
 
 /**
@@ -223,6 +250,7 @@ export async function getMembershipStatus(input: {
 					entry.ruleId,
 					input.currency ?? LEGACY_SUBSCRIPTION_CURRENCY,
 					nameOf(entry.ruleId),
+					isSelfJoinedFreePlan(entry.grant, rules.get(entry.ruleId)),
 				),
 			);
 			continue;
@@ -259,11 +287,30 @@ export async function getMembershipStatus(input: {
 			]),
 		).values(),
 	];
+	const memberEmails = [
+		...new Set(
+			subjects.flatMap((subject) =>
+				subject.subjectType === "member" ? [emailKeyFromMemberSubjectId(subject.subjectId)] : [],
+			).filter((email): email is string => email !== null),
+		),
+	];
+	const pendingRequests = memberEmails.length
+		? [
+				...new Set(
+					(
+						await Promise.all(
+							memberEmails.map((email) => input.repositories.membershipRequests.listPendingForEmail(email)),
+						)
+					).flat(),
+				),
+			]
+		: [];
 	return {
 		isMember: memberships.length > 0,
 		signedIn: subjects.length > 0,
 		memberships,
 		billingMemberships,
+		pendingRequests,
 		...(foundingBadges.length ? { foundingBadges } : {}),
 	};
 }

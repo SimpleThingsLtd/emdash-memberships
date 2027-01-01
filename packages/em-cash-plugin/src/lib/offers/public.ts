@@ -3,7 +3,9 @@ import type { EmCashConfig, MembershipPlan } from "../types.js";
 import { availability, type OfferRepository, type OneTimeInterval } from "./repository.js";
 
 export async function publishedOffers(repository: OfferRepository, config: Partial<Pick<EmCashConfig, "stripeSecretKey" | "stripeAllowPromotionCodes">>, plans: MembershipPlan[]) {
-	plans = plans.filter(plan => plan.offers.length > 0);
+	// A free plan has no offers to speak of and is never filtered out for that;
+	// a paid plan with none is genuinely unsellable (for example every interval retired).
+	plans = plans.filter(plan => plan.kind === "free" || plan.offers.length > 0);
 	const mode = classifyStripeSecretKeyMode(config.stripeSecretKey ?? null);
 	if (!plans.length || (mode !== "test" && mode !== "live")) return plans;
 	const [prices, codes] = await Promise.all([repository.prices(mode), repository.listCoupons(mode)]);

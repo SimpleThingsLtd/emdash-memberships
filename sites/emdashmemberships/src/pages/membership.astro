@@ -1,0 +1,43 @@
+---
+import { coversScope, ensureReaderCookie, finalizeCheckoutReturn, getMembershipStatus, listMembershipPlans, memberProfile } from "@simplethingsltd/emdash-memberships/site";
+import EmCashSubscribe from "@simplethingsltd/emdash-memberships/components/EmCashSubscribe.astro";
+import EmCashFreePlan from "@simplethingsltd/emdash-memberships/components/EmCashFreePlan.astro";
+import FieldNotes from "../layouts/FieldNotes.astro";
+import ClosedDemo from "../components/ClosedDemo.astro";
+import { privateHeaders, setReaderCookies, storyPath } from "../lib/reader";
+
+Astro.cache.set(false);
+Astro.response.headers.set("Cache-Control", privateHeaders["Cache-Control"]);
+const checkout = await finalizeCheckoutReturn({ request: Astro.request, url: Astro.url });
+const cookie = ensureReaderCookie(Astro.request);
+setReaderCookies(Astro.cookies, [...(cookie ? [cookie] : []), ...checkout.cookies]);
+if (checkout.redirectTo) {
+  const target = new URL(checkout.redirectTo, Astro.url);
+  if (checkout.error) target.searchParams.set("checkout", "incomplete");
+  return new Response(null, { status: 302, headers: { ...privateHeaders, Location: target.pathname + target.search } });
+}
+
+const status = await getMembershipStatus(Astro.request);
+const recurring = status.memberships.filter(membership => !membership.oneTimeKind);
+const offered = (await listMembershipPlans(Astro.request)).filter(plan => !coversScope(recurring, plan));
+const plans = offered.filter(plan => plan.kind === "paid" && !plan.requiresApproval);
+const freePlans = offered.filter(plan => plan.kind === "free" || plan.requiresApproval);
+const profile = freePlans.length > 0 ? await memberProfile(Astro.request) : undefined;
+---
+<FieldNotes card="membership" title="Field Notes membership" description="See the monthly plan for Field Notes, the print-room journal in the EmDash Memberships tutorial.">
+  <h1>Field Notes membership</h1>
+  {status.isMember ? (
+    <p class="deck">Your membership is active. <a href={storyPath}>Read the full article</a> or <a href="/account">open your account</a>.</p>
+  ) : (
+    <p class="deck">Members can read every Field Notes article, including the section on the printer's first proof.</p>
+  )}
+  {Astro.url.searchParams.get("em_cash_checkout") === "cancelled" && <p class="notice">You left checkout before finishing. You can choose a plan again.</p>}
+  {Astro.url.searchParams.get("checkout") === "incomplete" && <p class="notice">We couldn't confirm your payment. <a href="/account">Sign in by email</a> to check your membership.</p>}
+  {plans.length > 0 ? (
+    status.stripeCheckoutAvailable === true
+      ? <EmCashSubscribe plans={plans} returnPath="/membership" verificationMode="redirect" />
+      : <ClosedDemo heading="Membership plans" plans={plans} />
+  ) : !status.isMember && freePlans.length === 0 && <p>The publisher hasn't added a plan yet.</p>}
+  {freePlans.length > 0 && <EmCashFreePlan plans={freePlans} pendingRuleIds={status.pendingRequests} profile={profile} signInPath="/account" />}
+  <p><a href="/membership/gifts">Gift and founding memberships</a></p>
+</FieldNotes>

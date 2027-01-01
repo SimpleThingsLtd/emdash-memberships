@@ -12,7 +12,7 @@ import type { MembershipEmailSettings } from "./membership-email-config.js";
  * plugin; stored data is keyed by the ID.
  */
 export const EM_CASH_PLUGIN_ID = "em-cash";
-export const EM_CASH_PLUGIN_VERSION = "0.6.2";
+export const EM_CASH_PLUGIN_VERSION = "0.7.0";
 /** The npm package EmDash imports the plugin and its admin entry from. */
 export const EM_CASH_PACKAGE_NAME = "@simplethingsltd/emdash-memberships";
 export const EM_CASH_SESSION_COOKIE = "em_cash_session";
@@ -43,6 +43,17 @@ export const ruleModels = [
 	"day-pass",
 	"metered-free",
 	"subscription",
+	/**
+	 * A first-class free plan (decision: 0.7 "Plans on request, joinable free
+	 * plans"). Deliberately its own model rather than a `subscription` rule
+	 * with `priceUsd: 0`: the admin rule form refuses a zero price and
+	 * enforces Stripe minimums, and a free plan is never billed through
+	 * Stripe at all. It is created and edited on its own admin page
+	 * (`/free-plans`), not the general rule form, and joined and left
+	 * through the ordinary owner-grant entitlement shape so the member
+	 * register, MCP tools and erasure see it exactly as they see any grant.
+	 */
+	"free",
 ] as const;
 export const subscriptionIntervals = ["month", "year"] as const;
 export const accessRuleModels = [...ruleModels, "reader-access"] as const;
@@ -169,6 +180,32 @@ export interface EmCashConfig {
 	 * addresses, and the welcome page. See membership-email-config.ts.
 	 */
 	membershipEmails: MembershipEmailSettings;
+	/**
+	 * Revoke a reader's sessions when their subscription ends outright in
+	 * Stripe, from EM_CASH_SIGN_OUT_ENDED_SUBSCRIPTIONS. Only `true` turns it
+	 * on. Off by default: see `maybeSignOutEndedSubscriptionReader` in
+	 * services/membership-signout.ts for why this cannot yet be shown safe
+	 * for every reader.
+	 */
+	signOutEndedSubscriptions: boolean;
+	/**
+	 * The site's default reader locale, from EM_CASH_READER_LOCALE (default
+	 * "en"). Used by `buildPaywallCopy()` and the theme components when the
+	 * request carries no EmDash/Astro i18n locale (`Astro.currentLocale`) and
+	 * no component `locale` prop overrides it. Not validated against the
+	 * locales EmDash Memberships ships: an unrecognised code simply falls
+	 * back to English at render time, so a site can set this ahead of adding
+	 * its own locale table.
+	 */
+	readerLocale: string;
+	/**
+	 * Days before a membership set to cancel at period end reaches its last
+	 * day that the "access ending" reminder email is sent, from
+	 * EM_CASH_ACCESS_ENDING_DAYS (0 to 90, default 3). Only read when
+	 * `member.access_ending` is enabled in `membershipEmails` (off by
+	 * default).
+	 */
+	accessEndingDays: number;
 }
 
 /**
@@ -262,6 +299,16 @@ export interface EntitlementRecord {
 	 * a completed one is an agreement. Never sent to the browser.
 	 */
 	termsAcceptedAt?: string;
+	/**
+	 * Owner grants only: this grant currently gives no access, without being
+	 * revoked. Its note, end date and history stay untouched, and resuming
+	 * clears this (and `suspendedBy`) so the grant reads exactly as it did
+	 * before. `isActiveEntitlement` treats any entitlement with this set as
+	 * inactive, so it is checked wherever access already is.
+	 */
+	suspendedAt?: string | null;
+	/** The EmDash user ID of the admin who suspended it, when known. */
+	suspendedBy?: string | null;
 }
 
 export interface RuleRecord {
@@ -303,6 +350,19 @@ export interface RuleRecord {
 	freeCount: number | null;
 	windowDays: number | null;
 	/**
+	 * Metered-free rules only, opt-in. When on, a signed-in reader's free
+	 * reads are counted against their proved email key instead of their
+	 * cookie, so clearing cookies does not reset their allowance. Reads
+	 * counted shortly before sign-in carry over rather than being reset;
+	 * older cookie reads are left out of that carry-over, so an old or
+	 * shared/borrowed browser's reads cannot attach themselves to whoever
+	 * next signs in on it. See `hasMeteredAllowance` and
+	 * `VERIFIED_READER_CARRYOVER_WINDOW_MS`. Off by default: an anonymous
+	 * reader, and a signed-in one under a rule that leaves this unset, keep
+	 * the existing cookie-only behaviour exactly.
+	 */
+	meterByVerifiedReader?: boolean;
+	/**
 	 * Subscription rules only. `priceUsd` is charged once per `interval`.
 	 * Optional on stored records so rules saved before subscriptions stay valid.
 	 */
@@ -323,6 +383,15 @@ export interface RuleRecord {
 	 * Absent when not set.
 	 */
 	description?: string;
+	/**
+	 * Membership rules only (`subscription` or `free`): the publisher
+	 * requires a signed-in reader's application to be approved before they
+	 * may join. For a free plan, approval is required before the self-join
+	 * grant is written. For a paid plan, approval only lets the reader start
+	 * Stripe Checkout for it; it never grants anything by itself. Absent
+	 * means false.
+	 */
+	requiresApproval?: boolean;
 	createdAt: string;
 	updatedAt: string;
 }
@@ -440,6 +509,14 @@ export interface ReaderRecord {
 	totalSpentUsd: number;
 	createdAt: string;
 	updatedAt: string;
+	/**
+	 * The locale the reader used the last time they completed an emailed
+	 * sign-in link, as a plain language tag ("fr", "pt-BR"). Absent on every
+	 * record written before locale support existed, and on one that has
+	 * never signed in: both mean the site's default locale. Member emails
+	 * read this; it is never sent to the browser.
+	 */
+	locale?: string;
 }
 
 export interface AnalyticsEventRecord {
@@ -519,6 +596,14 @@ export interface AccessContent {
 	url: string;
 	content?: PortableTextBlock[];
 	excerpt?: string | null;
+	/**
+	 * EmDash's translation group for this entry, from `ContentItem.translationGroup`.
+	 * Every row has one, backfilled to its own ID where there is no second
+	 * locale, so this is undefined only when a caller has not loaded it.
+	 * Lets direct per-entry protection fall back to a sibling translation's
+	 * rule; see `ContentTranslationContext` in `repositories/rules.ts`.
+	 */
+	translationGroup?: string | null;
 }
 
 export interface ContentReference extends AccessContent {
@@ -538,6 +623,8 @@ export interface TrustedCheckoutContent extends ContentLocator {
 	contentId: string;
 	title: string;
 	url: string;
+	/** See `AccessContent.translationGroup`. */
+	translationGroup?: string | null;
 }
 
 /** Server-only, request-local lookup. True flags and date instants are keyed by CMS field slug. */
@@ -687,10 +774,55 @@ export interface MembershipPlan {
 	promotionCodes?: boolean;
 	trialDays: number | null;
 	currency: string;
+	/** "free" plans have no `offers` and are joined, not bought. */
+	kind: "paid" | "free";
+	/** The publisher requires an approved application before a reader may join or check out. */
+	requiresApproval: boolean;
 }
 
 export interface PlansRouteOutput {
 	plans: MembershipPlan[];
+}
+
+export const membershipRequestStatuses = ["pending", "approved", "rejected"] as const;
+export type MembershipRequestStatus = (typeof membershipRequestStatuses)[number];
+
+/**
+ * One reader's application for a plan that needs approval (decision: 0.7
+ * "Plans on request"). It is stored pending and grants nothing by itself;
+ * approving a free plan writes an ordinary owner-grant entitlement, and
+ * approving a paid plan only lets the reader start Stripe Checkout for it.
+ */
+export interface MembershipRequestRecord {
+	id: string;
+	ruleId: string;
+	ruleScopeType: RuleScopeType;
+	ruleScopeKey: string;
+	/** Normalized, lower-cased address of the reader who applied. Never sent back to the browser. */
+	emailKey: string;
+	/** The plan's profile-question answers the reader gave, if any. */
+	answers: Record<string, string | boolean | string[]>;
+	status: MembershipRequestStatus;
+	createdAt: string;
+	updatedAt: string;
+	decidedAt?: string | null;
+	/** The EmDash user ID of the admin who approved or rejected it. */
+	decidedBy?: string | null;
+	/** The admin's optional note recorded with the decision. Never sent to the reader. */
+	note?: string | null;
+}
+
+/** The `membership-request` route: a verified reader applies for a plan that needs approval. */
+export interface MembershipRequestInput {
+	action: "apply";
+	ruleId: string;
+	answers?: Record<string, unknown>;
+}
+
+export interface MembershipRequestOutput {
+	ok: boolean;
+	/** A fixed message. It never says whether this reader already had an application for this plan. */
+	message: string;
 }
 
 /**
@@ -726,6 +858,8 @@ export interface MembershipSummary {
 	cancelAtPeriodEnd: boolean;
 	/** True when the site owner gave this membership by hand. */
 	granted: boolean;
+	/** True only for a free plan the reader joined themselves; absent otherwise. They may leave it from the account page. */
+	canLeave?: boolean;
 }
 
 export interface MembershipRouteOutput {
@@ -744,6 +878,8 @@ export interface MembershipRouteOutput {
 	memberships: MembershipSummary[];
 	/** Billing records, including subscriptions with no current content access. Never use these to authorize content. */
 	billingMemberships: BillingMembershipSummary[];
+	/** Rule IDs this reader has a pending (undecided) application for. */
+	pendingRequests: string[];
 }
 
 export interface BillingMembershipSummary extends MembershipSummary {
@@ -798,7 +934,17 @@ export interface SignOutInput {
 	action: "signout";
 }
 
-export type SignInRouteInput = SignInRequestInput | PurchaseVerificationRequestInput | SignInCompleteInput | SignOutInput;
+/** "Sign out of my other devices": keeps the calling browser signed in. */
+export interface SignOutOthersInput {
+	action: "signout-others";
+}
+
+export type SignInRouteInput =
+	| SignInRequestInput
+	| PurchaseVerificationRequestInput
+	| SignInCompleteInput
+	| SignOutInput
+	| SignOutOthersInput;
 
 /**
  * What the `signin` route answers. `message` comes from a fixed set and
@@ -852,7 +998,7 @@ export interface EditorAccessStatusRouteOutput {
 	collection: string;
 	slug: string;
 	title: string;
-	state: "free" | "direct" | "inherited_collection" | "inherited_site" | "inherited_term" | "inherited_path";
+	state: "free" | "direct" | "inherited_collection" | "inherited_site" | "inherited_term" | "inherited_path" | "inherited_translation";
 	effectiveScopeType: RuleScopeType | null;
 	effectiveRule: RuleRecord | null;
 	directRule: RuleRecord | null;
@@ -874,9 +1020,51 @@ export interface EditorProtectionChange {
 	expectedPlanId?: string | null;
 }
 
+/**
+ * The entry editor's quick choice for this entry's own direct rule, without
+ * visiting Access conditions: always free, any signed-in reader, or a plan.
+ * `"none"` clears this entry's own rule, which falls back to whatever
+ * broader rule (collection, site, term or a sibling translation) applies
+ * next. Always one of these four; there is no partial or unknown state.
+ */
+export type QuickAccessChoice = "free" | "signed_in" | "plan" | "none";
+
+export interface QuickProtectionChange {
+	access: QuickAccessChoice;
+	/** Required when `access` is `"plan"`. */
+	planId?: string;
+	/**
+	 * Teaser length in paragraphs (Portable Text blocks), 0 to
+	 * `MAX_TEASER_BLOCKS`. `null` clears a locked-view teaser back to the
+	 * rule's plain word preview; `undefined` leaves it exactly as it was.
+	 */
+	previewBlocks?: number | null;
+	/** Optimistic concurrency: the choice this edit was made from. */
+	expectedAccess?: QuickAccessChoice;
+	expectedPlanId?: string | null;
+	expectedPreviewBlocks?: number | null;
+}
+
+/** The entry's own direct rule, summarised for the quick-settings field. */
+export interface QuickProtectionState {
+	access: QuickAccessChoice;
+	planId: string | null;
+	previewBlocks: number | null;
+	maxPreviewBlocks: number;
+	/**
+	 * Set when this state was inherited from a sibling translation's direct
+	 * rule rather than this entry's own (see `ContentTranslationContext`).
+	 * Saving a quick change always writes this entry's own rule, which then
+	 * wins over the translation's from then on.
+	 */
+	inheritedFromContentId: string | null;
+}
+
 export interface EditorProtection {
 	rule: { scope: RuleScopeType; planId: string | null; planName: string | null; planNames?: string[]; requirement?: ReaderRequirement } | null;
 	conflict?: string;
+	/** This entry's own quick-settings state, for the Membership protection field. */
+	quick: QuickProtectionState;
 	terms: ProtectionTerm[];
 	protections: Array<{
 		scope: EditorProtectionChange["scope"];
@@ -894,6 +1082,15 @@ export interface EditorProtection {
 	}>;
 	previewNote: string;
 	coverage: Array<{ surface: string; evidence: "Measured" | "Declared" | "Unknown"; detail: string }>;
+	/**
+	 * Set when this entry's collection has a Portable Text field the
+	 * database still shows as searchable. `null` when every body field is
+	 * out of the index. `"unknown"` when the plugin's runtime could not
+	 * inspect the database -- never claimed safe in that case, and a caller
+	 * must show it distinctly from "nothing unsafe found". See
+	 * protection-coverage.ts.
+	 */
+	searchWarning: { collection: string; fields: string[]; command: string; message: string } | "unknown" | null;
 }
 
 export interface AdminInteraction {

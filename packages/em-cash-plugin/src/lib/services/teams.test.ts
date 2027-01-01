@@ -10,8 +10,12 @@ import { grantMembership } from "./grants.js";
 import { buildAdminResponse } from "./admin.js";
 import { membershipPopulation } from "./memberships-summary.js";
 import { getMembershipStatus } from "./membership-status.js";
+import { DEFAULT_READER_SIGN_IN } from "../reader-signin-policy.js";
 
-const config = createTestConfig({ demoProtectedContentIds: [], publicSiteUrl: "https://example.com" });
+// Several tests below verify the same address again later at the same fixed
+// `now`, which the one-per-minute bucket would otherwise block.
+const config = createTestConfig({ demoProtectedContentIds: [], publicSiteUrl: "https://example.com",
+	readerSignIn: { ...DEFAULT_READER_SIGN_IN, maxLinksPerEmailPerMinute: 0 } });
 const now = new Date("2026-12-08T12:00:00Z");
 const expiry = "2099-01-01T00:00:00.000Z";
 async function fixture() {

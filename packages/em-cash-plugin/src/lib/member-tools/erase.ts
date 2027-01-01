@@ -22,33 +22,22 @@ import { eraseAnswers } from "./profile.js";
 import { eraseTeamIdentity } from "../services/teams.js";
 import { locateOfferSession, closeOneTimeAttempt } from "../offers/one-time-sale.js";
 import { eraseGiftRecord, retireGiftAttempts } from "./gift-records.js";
+import { revokeMemberSessions } from "./session-revocation.js";
 
 const terminal = new Set(["canceled", "incomplete_expired"]);
 const blocked = (message: string): never => { throw new PluginRouteError("CONFLICT", message, 409); };
 
-export async function revokeMemberSessions(kv: KVAccess, email: string, subjects: string[], through?: string) {
-	const key = "member-tools:invalid-before:" + await sha256Hex(email), at = through ?? new Date().toISOString();
-	if ((await kv.get<string>(key) ?? "") < at) await kv.set(key, at);
-	const ids = new Set(subjects);
-	let count = 0;
-	for (const { key, value } of await kv.list("session:")) {
-		const session = value as { subjects?: { subjectId: string }[]; subjectId?: string; createdAt?: string } | null;
-		if (through && session?.createdAt && session.createdAt > through) continue;
-		if (session && (session.subjects ?? [session]).some((s) => s.subjectId && ids.has(s.subjectId))) {
-			if (await kv.delete(key)) count++;
-		}
-	}
-	for (const { key, value } of await kv.list("signin:token:")) {
-		const token = value as { emailKey?: string; createdAt?: string } | null;
-		if (through && token?.createdAt && token.createdAt > through) continue;
-		if (normalizeEmail(token?.emailKey) === email) await kv.delete(key);
-	}
-	return count;
-}
+// Moved to session-revocation.js, which has far fewer dependencies, so the
+// subscription sync's sign-out decision can call it without pulling in the
+// rest of member-tools. Re-exported so existing imports from this module
+// keep working.
+export { revokeMemberSessions };
 
 interface Erasure {
 	subjects: string[]; customers: string[]; readers: string[]; entitlements: string[]; subscriptions: string[];
 	attempts: string[]; claims: string[]; teams: string[]; gifts: string[]; teamSeatIds: string[];
+	/** Plan applications ("plans on request"), pending or decided. See `services/membership-requests.ts`. */
+	membershipRequests: string[];
 }
 
 async function retireMemberEmails(repos: EmCashRepositories, email: string, memberId: string, target: Erasure) {
@@ -176,6 +165,7 @@ async function verifiedErasure(ctx: MemberToolsContext, repos: EmCashRepositorie
 	return { customers: records.customers, subjects: records.subjects, readers: records.readers.map((r) => r.id),
 		entitlements: records.entitlements.map((r) => r.id), subscriptions: records.subscriptions.map((r) => r.id),
 		teams: records.teams.map(team => team.id), gifts: records.gifts.map(gift => gift.id), attempts, claims,
+		membershipRequests: await repos.membershipRequests.listIdsForEmail(email),
 		teamSeatIds: await planMemberIds([...records.entitlements.flatMap(e => e.complimentaryTeam?.members ?? []),
 			...records.subscriptions.flatMap(s => s.team?.members ?? [])]) };
 }
@@ -198,7 +188,7 @@ export async function eraseMember(ctx: MemberToolsContext, repos: EmCashReposito
 			if (await completed(original)) { await ctx.kv.delete(key); return; }
 		}
 		const fresh = await verifiedErasure(ctx, repos, config, email, prior);
-		if (!prior && !fresh.readers.length && !fresh.entitlements.length && !fresh.subscriptions.length && !fresh.teams.length && !fresh.gifts.length && !fresh.attempts.length) {
+		if (!prior && !fresh.readers.length && !fresh.entitlements.length && !fresh.subscriptions.length && !fresh.teams.length && !fresh.gifts.length && !fresh.attempts.length && !fresh.membershipRequests.length) {
 			throw new PluginRouteError("NOT_FOUND", "Member not found.", 404);
 		}
 		// If execution stopped after a reader or billing row was removed, the journal retains the
@@ -206,7 +196,7 @@ export async function eraseMember(ctx: MemberToolsContext, repos: EmCashReposito
 		const merged = <K extends keyof Erasure>(field: K) => [...new Set([...(prior?.[field] ?? []), ...fresh[field]])];
 		const target: Erasure = { subjects: merged("subjects"), customers: merged("customers"), readers: merged("readers"),
 			subscriptions: merged("subscriptions"), entitlements: merged("entitlements"), claims: merged("claims"), attempts: merged("attempts"),
-			teams: merged("teams"), gifts: merged("gifts"), teamSeatIds: merged("teamSeatIds") };
+			teams: merged("teams"), gifts: merged("gifts"), teamSeatIds: merged("teamSeatIds"), membershipRequests: merged("membershipRequests") };
 		await repos.refreshMemberPlans(email, { baseline: true });
 		await ctx.kv.set(key, { ...target, operation: original });
 		const erasedAt = new Date().toISOString();
@@ -252,6 +242,12 @@ export async function eraseMember(ctx: MemberToolsContext, repos: EmCashReposito
 		}
 		await ctx.storage.entitlements.deleteMany([...entitlements.values()].filter((e) => e.source === "grant").map((e) => e.id));
 		await ctx.storage.readers.deleteMany(target.readers);
+		// Plan applications hold the applicant's email and any profile answers
+		// given (member-tools/profile.ts), pending or decided; nothing else
+		// reads them once decided (the admin page lists only the pending
+		// queue), so erasure removes the rows outright rather than anonymising
+		// them in place.
+		if (target.membershipRequests.length) await ctx.storage.membership_requests.deleteMany(target.membershipRequests);
 		for (;;) {
 			const notes = await ctx.storage.member_notes.query({ where: { memberId }, limit: 100 });
 			if (!notes.items.length) break;

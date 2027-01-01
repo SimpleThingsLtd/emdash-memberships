@@ -90,7 +90,7 @@ it("does not give a visitor billing records or let a selector authorize itself",
   await repositories.subscriptions.upsert(subscription("sub_old", "cus_old"));
   const request = new Request("https://example.com/account");
   expect(await getMembershipStatus({ repositories, request, now })).toEqual({
-    isMember: false, signedIn: false, memberships: [], billingMemberships: [],
+    isMember: false, signedIn: false, memberships: [], billingMemberships: [], pendingRequests: [],
   });
   const result = await openBillingPortal({
     repositories, config, request, now, membershipKey: await billingMembershipKey("sub_old"),

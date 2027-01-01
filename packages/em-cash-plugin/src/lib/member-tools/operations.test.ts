@@ -223,3 +223,47 @@ describe("signed member events", () => {
 		expect((await store.get(id))?.delivery).toBe("off"); expect((await store.get(second))?.delivery).toBe("off");
 	});
 });
+
+describe("suspending and resuming a grant from Member tools", () => {
+	async function fixtureWithGrant() {
+		const f = fixture(), email = "member@example.org";
+		await f.repositories.rules.create({
+			id: "comp-plan", model: "subscription", scopeType: "site", scopeKey: "default", priceUsd: 10, interval: "month",
+			previewMode: "truncate", previewWords: 20, ttlHours: null, freeCount: null, windowDays: null,
+			createdAt: "2026-01-01", updatedAt: "2026-01-01",
+		});
+		const { grantMembership } = await import("../services/grants.js");
+		const grant = await grantMembership({ repositories: f.repositories, email, ruleId: "comp-plan", grantedBy: "local-admin" });
+		if (!grant.ok) throw new Error("setup failed");
+		return { ...f, email, grantId: grant.record.id };
+	}
+
+	it("suspends and resumes, requires an administrator, and only a matching member's grant", async () => {
+		const f = await fixtureWithGrant();
+
+		await expect(
+			f.call("member-operations", { action: "suspend", email: f.email, id: f.grantId }, { user: { id: "editor", role: 40 } }),
+		).rejects.toThrow(/administrator/);
+		await expect(
+			f.op({ action: "suspend", email: "someone-else@example.org", id: f.grantId }),
+		).rejects.toMatchObject({ status: 404 });
+
+		const suspended = await f.op({ action: "suspend", email: f.email, id: f.grantId });
+		expect(suspended).toEqual({ suspended: true });
+		expect(await f.repositories.entitlements.get(f.grantId)).toMatchObject({ suspendedAt: expect.any(String), suspendedBy: "local-admin" });
+
+		// Idempotent under a double click.
+		await expect(f.op({ action: "suspend", email: f.email, id: f.grantId })).resolves.toEqual({ suspended: true });
+
+		const resumed = await f.op({ action: "resume", email: f.email, id: f.grantId });
+		expect(resumed).toEqual({ resumed: true });
+		expect(await f.repositories.entitlements.get(f.grantId)).toMatchObject({ suspendedAt: null, suspendedBy: null });
+	});
+
+	it("reports the suspension in the member's access history", async () => {
+		const f = await fixtureWithGrant();
+		await f.op({ action: "suspend", email: f.email, id: f.grantId });
+		const history = await f.op({ action: "history", email: f.email });
+		expect(history.access).toEqual(expect.arrayContaining([expect.objectContaining({ id: f.grantId, status: "suspended" })]));
+	});
+});

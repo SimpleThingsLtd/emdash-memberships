@@ -273,6 +273,95 @@ describe("plan checkout", () => {
 	});
 });
 
+describe("a plan that needs approval (plans on request)", () => {
+	const approvalPlan = rule({ id: "rule-approval", requiresApproval: true });
+
+	it("refuses checkout without a live approval for this reader and plan, never calling Stripe", async () => {
+		const repositories = await repositoriesWith(approvalPlan);
+
+		const result = await run(repositories, { action: "create", ruleId: "rule-approval", returnPath: "/membership" });
+
+		expect(result).toEqual({
+			enabled: true,
+			error: "This plan needs approval before you can join. Apply from the membership page.",
+		});
+		expect(createSessionMock).not.toHaveBeenCalled();
+	});
+
+	it("refuses checkout for a different reader's approval", async () => {
+		const repositories = await repositoriesWith(approvalPlan);
+		const { membershipRequestId } = await import("../repositories/membership-requests.js");
+		const otherId = await membershipRequestId("rule-approval", "someoneelse@example.com");
+		await repositories.membershipRequests.apply({
+			rule: approvalPlan,
+			emailKey: "someoneelse@example.com",
+			answers: {},
+			now: "2026-11-05T00:00:00.000Z",
+		});
+		const stored = await repositories.membershipRequests.getVersioned(otherId);
+		await repositories.membershipRequests.saveIfUnchanged(
+			{ ...stored!.record, status: "approved", decidedAt: "2026-11-06T00:00:00.000Z", decidedBy: "admin-1" },
+			stored!.revision,
+		);
+
+		// The approval belongs to someoneelse@example.com, not the buyer
+		// starting this checkout.
+		const result = await run(repositories, { action: "create", ruleId: "rule-approval", returnPath: "/membership" });
+		expect(result).toEqual({
+			enabled: true,
+			error: "This plan needs approval before you can join. Apply from the membership page.",
+		});
+		expect(createSessionMock).not.toHaveBeenCalled();
+	});
+
+	it("allows checkout once this reader's application for this exact plan is approved", async () => {
+		const repositories = await repositoriesWith(approvalPlan);
+		const { membershipRequestId } = await import("../repositories/membership-requests.js");
+		const id = await membershipRequestId("rule-approval", "buyer@example.com");
+		const applied = await repositories.membershipRequests.apply({
+			rule: approvalPlan,
+			emailKey: "buyer@example.com",
+			answers: {},
+			now: "2026-11-05T00:00:00.000Z",
+		});
+		expect(applied.record.id).toBe(id);
+		const stored = await repositories.membershipRequests.getVersioned(id);
+		await repositories.membershipRequests.saveIfUnchanged(
+			{ ...stored!.record, status: "approved", decidedAt: "2026-11-06T00:00:00.000Z", decidedBy: "admin-1" },
+			stored!.revision,
+		);
+
+		const result = await run(repositories, { action: "create", ruleId: "rule-approval", returnPath: "/membership" });
+
+		expect(result.enabled).toBe(true);
+		expect(result.error).toBeUndefined();
+		expect(createSessionMock).toHaveBeenCalledOnce();
+	});
+
+	it("still refuses once the application is rejected", async () => {
+		const repositories = await repositoriesWith(approvalPlan);
+		const { membershipRequestId } = await import("../repositories/membership-requests.js");
+		const id = await membershipRequestId("rule-approval", "buyer@example.com");
+		await repositories.membershipRequests.apply({
+			rule: approvalPlan,
+			emailKey: "buyer@example.com",
+			answers: {},
+			now: "2026-11-05T00:00:00.000Z",
+		});
+		const stored = await repositories.membershipRequests.getVersioned(id);
+		await repositories.membershipRequests.saveIfUnchanged(
+			{ ...stored!.record, status: "rejected", decidedAt: "2026-11-06T00:00:00.000Z", decidedBy: "admin-1" },
+			stored!.revision,
+		);
+
+		const result = await run(repositories, { action: "create", ruleId: "rule-approval", returnPath: "/membership" });
+		expect(result).toEqual({
+			enabled: true,
+			error: "This plan needs approval before you can join. Apply from the membership page.",
+		});
+	});
+});
+
 describe("return path", () => {
 	const hostileCases: Array<[string, unknown, string]> = [
 		["a protocol-relative URL", "//evil.example", "/"],

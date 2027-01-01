@@ -14,12 +14,12 @@ Read the dated release posts for changes, supported hosts and upgrade instructio
 Works with `emdash` 1.4 to 1.8, `astro` 6 or 7 and React 18 or 19. Astro 7 needs
 Node.js 22.23.4 or newer.
 
-Memberships 0.6.2 supports the search tables in EmDash 1.8.0 through
+Memberships 0.7.0 supports the search tables in EmDash 1.8.0 through
 migration 102. Test the upgrade on a backup. After rebuilding search, check
 that a public title finds the right article and a phrase from the paid body
 returns nothing in either results or suggestions. [Protected search](#keep-gated-bodies-out-of-search)
 
-On EmDash 1.4, update to 0.6.2 to list and serve private downloads. Existing
+On EmDash 1.4, update to 0.7.0 to list and serve private downloads. Existing
 file definitions and per-member allowances carry over without a migration.
 
 New Workers site? [Prepare D1 before the first sign-in](https://emdashmemberships.com/changelog#first-sign-in).
@@ -100,9 +100,11 @@ export default defineConfig({
 });
 ```
 
-### 3. Set the minimum environment variables
+### 3. Connect Stripe
 
-Add these three variables to `.env` to take a Stripe test payment. Keep `.env` out of git. In production, put the same values in the host's secret store, not in the repository:
+**From the admin (recommended), once your host has `EMDASH_ENCRYPTION_KEY` set:** open **Memberships → Connections → Set up or recover Stripe**, enter the account ID and mode from Stripe Workbench and a restricted key, then select **Verify account and connect**. This also registers and encrypts the webhook for you, so there is no `STRIPE_WEBHOOK_SECRET` to copy by hand. EmDash Memberships never generates or stores the host encryption key itself; run `emdash secrets generate` and set it in the host's secret store first. See [Connect Stripe from the admin](#connect-stripe-from-the-admin) below for the exact key permissions and webhook events.
+
+**With environment variables, as the alternative** (or when there is no host encryption key yet): add these three to `.env` to take a Stripe test payment. Keep `.env` out of git. In production, put the same values in the host's secret store, not in the repository:
 
 ```env
 STRIPE_SECRET_KEY=sk_test_...
@@ -160,7 +162,21 @@ Retiring an imported Price closes the offer on this site and leaves the provider
 
 ### 4. Wire up the three pages
 
-Start with the [Field Notes theme files](https://emdashmemberships.com/examples.md). Connect these routes to your own collections and layout.
+Run `npx emdash-memberships init` to write a starting membership page, account
+page and one protected example page straight into `src/pages`, built from the
+same [Field Notes theme files](https://emdashmemberships.com/examples.md)
+published there. It refuses to overwrite a file you already have unless you
+pass `--force`, supports `--dry-run`, and takes `--collection` and
+`--pages-dir` for a collection or layout other than the default. It makes no
+network request and needs nothing configured first. Run
+`npx emdash-memberships doctor` afterwards (or any time later) to check an
+existing site statically against the same contract: the three pages exist,
+a page that calls a Memberships function sends `Cache-Control: private,
+no-store`, a `POST` handler checks `isSameSitePost()`, the sign-in page
+includes the sign-in check, and every gated collection is listed in
+`em-cash-search.json`.
+
+Or start from the theme files directly and connect these routes to your own collections and layout.
 
 1. **Membership page (`src/pages/membership.astro`)** — calls
    `finalizeCheckoutReturn()`, `ensureReaderCookie()`, `getMembershipStatus()`,
@@ -223,6 +239,49 @@ editor protections first. If a target is already missing, the editor shows
 its ID and offers a replacement or removal. Existing covering entitlements
 still work while the selected plan is unavailable.
 
+#### Quick settings: free, signed-in, or a plan
+
+The **Membership protection** field also has a **Quick settings** panel for
+this exact entry, so an editor can set the common cases without opening
+**Access conditions**: **Always free**, **Any signed-in reader**, or **A
+plan**, plus the teaser length shown to a refused reader, in paragraphs
+(Portable Text blocks). The length selector offers 0 to 10 by default and
+keeps a higher value already set on the entry (up to the existing 0–50
+maximum) selectable, so switching to another quick choice does not silently
+shrink it. Leaving the length unset uses the rule's plain word preview
+instead of a paragraph-limited teaser.
+
+A quick choice writes this entry's own direct rule, same as picking a plan
+in the main panel; the two controls edit the same rule, so changing one is
+reflected in the other after a save. Choosing **No quick setting** removes
+this entry's own rule and falls back to whatever broader rule applies next
+(its translation, a tag or category, the collection, or the site). The
+reader preview below both controls updates immediately. **Access
+conditions** is still the place for a reader requirement (verified sign-in
+or a named capability), a priority, a locked-view redirect, or a free
+window; the quick panel does not replace it and does not change a rule set
+that way beyond its own free, signed-in or plan choice.
+
+### Direct protection across translations
+
+A direct, per-entry rule (**Membership protection** set on exactly this
+entry) follows that entry's translations when EmDash's i18n is configured.
+If the English edition of an article has its own rule and the French
+edition has none, the French edition is gated by the English rule too: same
+price, model and preview. An explicit rule saved on the French edition
+still wins outright over the English one. The **Membership protection**
+field and its **Quick settings** panel show "inherited from a translation"
+in that case, and either one can set the French edition's own rule, which
+then governs it from then on, exactly as before.
+
+A purchase, pass or x402 payment made while reading the translation that
+owns the rule also opens every other translation currently governed by it.
+A purchase made while reading a translation that has no rule of its own
+(and is only gated through this fallback) opens that translation, but not
+others in the group; buy on the edition that owns the rule to open the
+whole group. A site with a single locale is unaffected: this only applies
+once a second locale exists for an entry.
+
 ### Protect a tag or category
 
 An administrator can open **Tags and categories** in the EmDash plugin menu, choose a term, click **Review term**, select an existing plan and click **Save protection**. This works before any entries use the term. An editor can manage a term already assigned to a published entry in its **Membership protection** field. Changing the plan there applies across all collections using that term.
@@ -269,7 +328,8 @@ for their billing workflows.
 
 Rules resolve in this order:
 
-1. The entry's own `collection/slug` rule.
+1. The entry's own `collection/slug` rule, or, with none, a sibling
+   translation's own direct rule (see "Direct protection across translations" above).
 2. Its canonical URL path. An exact path such as `/lessons/intro` wins over
    a recursive prefix such as `/lessons/**`. The longest matching prefix wins.
    A prefix covers the path itself and descendants on segment boundaries.
@@ -401,6 +461,16 @@ plain Portable Text spans within the word budget. It omits formatting
 marks, link definitions, embeds and custom blocks. The full body keeps its
 original formatting.
 
+When the entry editor's **Membership protection** panel is set to protect
+a whole collection, it also checks the database directly for a Portable
+Text field that collection still flags searchable, and shows a red,
+blocking-style banner naming the collection, the field and the exact
+`em-cash-protected-search` command if it finds one -- the same fact the
+coverage panel's `Measured` row above already states. If the plugin's
+runtime cannot reach the database to check, the panel shows a separate,
+muted "could not be checked" banner instead of simply showing nothing:
+an unmeasured collection is never shown as though it were safe.
+
 ---
 
 ## Private downloads
@@ -518,6 +588,14 @@ The daily chart groups each account’s earliest evidenced join into UTC calenda
 
 The conversion figures follow verified free signups and trials that started in the reporting period. **Signups by article** shows which published entries led to a confirmed free signup or the reader’s first paid subscription. Open an entry’s membership panel for its figures. Earlier accounts without a recorded source appear under **Unattributed**. A refund or cancellation affects access and revenue while the original acquisition date is retained.
 
+## Ending soon
+
+Open **Memberships → Ending soon** to see who will lose access inside a chosen window (7, 14, 30, 60 or 90 days ahead): a subscription set to cancel, one past due with the date its configured grace period runs out, a trial ending, and an owner grant, gift, founding offer or team seat with an end date. An ordinarily renewing subscription is never listed. The page makes no Stripe calls and reads nothing it has not already stored. An administrator can read the same list through the **members_expiring** MCP tool, paged the same way as the other native MCP tools; see "Native MCP tools" below.
+
+The page reads each category (subscriptions, past-due subscriptions, grants, gifts) on its own bounded budget, so one large category — typically ordinary, non-cancelling subscriptions, which have no indexed "ending soon" field — can never crowd out the others. If a category still had more to check than that budget covers, a banner says the list may be missing something, rather than leaving it looking complete. Narrow the window, or use the **members_expiring** MCP tool, which can keep paging where the admin page stops.
+
+Below it, **Recent MCP calls** lists the last 25 calls to a native MCP tool: who called it, which tool, when, and whether it succeeded. See "MCP call audit records" below for what this keeps and why.
+
 ## Coupons and limited membership offers
 
 Open **Memberships → Coupons and limited offers**, choose a price and select **Review price**. The selector lists monthly and yearly plans, articles, 24-hour passes, gifts and founding offers. It shows the Stripe price ID for an imported price. Create a percentage or fixed-amount coupon, choose its duration, and optionally set a redemption limit, expiry and first-purchase restriction. The reader enters the code on the membership page or paywall. Checkout shows Stripe’s discounted total. Test and live codes have separate records. The offer form lets you rename the coupon on receipts or retire its code. Create a new code to change its discount terms. Stripe keeps the agreed discount on an existing subscription.
@@ -558,14 +636,46 @@ The account page should handle `?purchase=1&from=…` and post its sign-in form 
 
 For article structured data, spread `articleAccessMarkup(gate)` into the Article JSON-LD and give the gated body the `membership-restricted` class. Take the gate from the server’s access decision, and serialize article metadata with escaped HTML characters. The starter shows this in `src/pages/posts/[slug].astro`.
 
+## Plans on request, and joinable free plans
+
+Added for 0.7. Two related, independently optional features: a publisher can require approval before a reader joins a plan, and can offer a first-class free plan beside paid ones. Neither changes anything for a site that does not use them.
+
+### Joinable free plans
+
+Open **Memberships → Free plans** to create one. A free plan is its own kind of rule (`model: "free"`), not a `subscription` rule priced at zero: the ordinary rule form refuses a zero price and enforces Stripe minimums, and a free plan is never billed through Stripe at all, so it needed a kind of its own. Like a paid membership plan, it has a name, an optional description and a site or collection scope; several plans, free and paid, may share one scope (a reader joins any of them). It is deleted, renamed or redescribed on its own admin page, never the main rule form.
+
+A verified reader (signed in with an emailed link) joins a free plan in one click from the membership page, or leaves it from the account page. Both go through the ordinary owner-grant path (`grantMembership` / `revokeGrant`), so the member register, the native MCP tools and erasure see a self-joined free plan exactly as they see an owner's hand-given grant: `source: "grant"`, `amountUsd: 0`, never counted as revenue. Leaving and rejoining the same plan reuses the same grant (it is revived, not stuck revoked); an administrator's suspension of that grant is a separate state and is never undone by a rejoin. The only difference reader-tools can check is `grantedBy`, which is `null` for a self-join and an EmDash user ID for one given by an administrator; the account page uses this (`membership.canLeave`) to show "Leave this plan" only for a plan the reader joined themselves, never for one an administrator gave by hand.
+
+`listMembershipPlans` (the `plans` route) now reports every plan, free and paid, each with `kind: "paid" | "free"` and `requiresApproval: boolean`. The theme chooses how to render each: `EmCashSubscribe` for a paid plan that needs no approval, `EmCashFreePlan` for a free plan or any plan that does.
+
+### Plans on request
+
+Tick **Require approval before a reader can join** on a free plan (its own admin page) or a paid one (the ordinary rule form). A verified reader then applies instead of joining or checking out directly: the application is stored pending, with the reader's address, the plan and any profile-question answers they gave, and grants nothing by itself.
+
+- **Approving a free plan** writes a grant through the same deterministic ID a one-click join uses, with `grantedBy: null`: the result is indistinguishable from the reader having joined it themselves, so they can leave it from the account page afterwards exactly as a direct joiner can. The approving administrator is recorded on the request (`decidedBy`), not on the grant. The grant is written before the request is saved as "approved", so a rule deleted moments earlier, or a write that loses a race, leaves the request pending (safe to retry) rather than stuck "approved" with nothing granted. The reader can read the plan's content from then on.
+- **Approving a paid plan never bypasses Stripe.** It only records that this reader may now start Checkout for that plan; checkout for an approval-required plan is refused with a clear message until there is a live approval. The subscription itself is created by Stripe exactly as any other membership purchase is. The reader is emailed that they can now join (the `member.plan_approved` membership email, on by default: see "Membership emails" below).
+- **Rejecting sends nothing** by default, and the reader is never told why.
+- One pending (or approved) application per reader and plan. Applying again while one is pending or approved, or while signed out, gets the same fixed response either way, so the page never reveals whether an application already exists. A previously rejected application may be applied for again.
+- Open **Memberships → Plan requests** to approve or reject. Decisions record the acting administrator and time, and are safe under a double click or two administrators acting at once: the second to act sees that it was already decided rather than double-processing it.
+- **Erasing a member** removes every application of theirs, pending or decided — the applicant's email and any profile answers given — even for a reader who otherwise has no reader record or entitlement (someone who only ever applied for a plan requiring approval and was never granted anything).
+
+### What was left out
+
+A plan's profile questions are the site's one shared list (**Member tools → Settings**), the same list used at sign-up, not a set configured per plan. There is no bulk approve or reject, and the admin page shows only the pending queue, not a history of past decisions (decisions are still recorded and kept). Seeding a free plan from `EM_CASH_SEED_PLANS` is not supported; use the admin page. No database migration is needed: upgrading from 0.6.2 adds the `membership_requests` storage collection and a few optional fields to existing records, and every new behaviour is off until a publisher creates a free plan or ticks "Require approval".
+
 ## Components
 
 | Component | Props |
 | --- | --- |
 | `EmCashSubscribe` | `plans: MembershipPlan[]`, `returnPath: string`, `origin?: { collection, entryId, slug }`, `verificationReturnPath?: string`, `stripeEnabled = true`, `showSignIn = true`, `signInPath = "/account"`, `verificationMode: "inline" \| "redirect" = "inline"` (use redirect when the site's account page handles email verification server-side) |
-| `EmCashMembership` | `returnPath: string`, `ruleId?: string`, `membershipKey?: string` (from a billing summary), `label = "Manage membership"`, `text = "You are reading this as a member."` |
+| `EmCashMembership` | `returnPath: string`, `ruleId?: string`, `membershipKey?: string` (from a billing summary), `label?: string`, `text?: string`, `canLeave = false` (renders "Leave this plan" instead of the billing portal, for a free plan the reader joined themselves — pass `membership.canLeave` from `getMembershipStatus`) |
+| `EmCashFreePlan` | `plans: MembershipPlan[]` (pass plans with `kind === "free"` or `requiresApproval`; everything else belongs in `EmCashSubscribe`), `pendingRuleIds?: string[]` (`getMembershipStatus().pendingRequests`), `profile?: Awaited<ReturnType<typeof memberProfile>>` (for the apply form's optional profile questions), `signInPath = "/account"` |
 | `EmCashBillingChanges` | `submittedForm?: FormData \| null` for account pages that read the request body, `action?: string` for the local account form URL (defaults to the current pathname) |
 | `EmCashPaywall` | `locator: { collection, entryId, slug }`, `paywall` (`gate.paywall`), `checkoutState?: string \| null`, `signInPath = "/account"`, `eyebrow = "Protected by EmDash Memberships"` (pass `""` to hide the eyebrow) |
+
+Every component above, plus `EmCashSignInCheck`, `EmCashGifts`, `EmCashTeams`
+and `EmCashPurchaseVerification`, also takes an optional `locale?: string`
+prop that overrides locale resolution (see "Locale" below).
 
 On a plan page reached from an article, pass its published entry locator as
 `origin` and its local pathname as `verificationReturnPath` to `EmCashSubscribe`.
@@ -644,6 +754,69 @@ them to its own tokens and touches no selectors:
 | `--em-cash-code-bg` | x402 probe command | navy tint |
 | `--em-cash-transition` | button hover | `120ms ease` |
 
+## Locale
+
+`buildPaywallCopy()` and the theme components (`EmCashPaywall`, `EmCashSubscribe`,
+`EmCashMembership`, `EmCashFreePlan`, `EmCashSignInCheck`, `EmCashBillingChanges`,
+`EmCashGifts`, `EmCashTeams`, `EmCashPurchaseVerification`) render their
+reader-facing copy in a locale. EmDash Memberships ships English (the
+fallback, unchanged from before locale support existed), French, German,
+Spanish and Italian, in
+`@simplethingsltd/emdash-memberships/site`'s `readerLocales` table.
+
+Each component resolves its locale the same way, in this order:
+
+1. its own `locale` prop, when set;
+2. the request's EmDash/Astro i18n locale (`Astro.currentLocale`), when the
+   site has Astro's `i18n` configured;
+3. the site's default, `EM_CASH_READER_LOCALE` (default `en`).
+
+An unrecognised locale (not shipped, and not registered by the site) falls
+back to English. Money and dates in the reader-facing copy use `Intl` with
+the resolved locale (`formatReaderMoney`, `formatReaderDate`,
+`formatReaderDateTime`), unlike the owner-facing `formatMoney` and the fixed
+admin/email date format, which stay locale-invariant on purpose.
+
+A site overrides one phrase, replaces a whole locale, or adds a locale of
+its own by assigning into `readerLocales` before rendering:
+
+```ts
+import { readerLocales } from "@simplethingsltd/emdash-memberships/site";
+
+readerLocales.fr.paywall.payByCard = "Réglez par carte";
+// or a whole new locale:
+readerLocales.pt = { /* satisfies ReaderMessages */ };
+```
+
+`ReaderMessages` (also exported from `.../site`) is the full typed key set;
+a locale missing a key fails typecheck.
+
+### Membership email locale
+
+The ten core membership emails, plus the trial-ending reminder, the win-back
+invitation, the access-ending reminder and the plan-approval notice (plans
+on request), are also shipped in English, French, German, Spanish and
+Italian. Gift, team and founding notices are English only for now.
+
+The email locale comes from the reader's own record (`ReaderRecord.locale`),
+when something has recorded one there; absent, a site default
+(`EM_CASH_READER_LOCALE`) is used. Owner notices always render in the site
+default, since the owner reads their own notices.
+
+Nothing in this release writes `ReaderRecord.locale` yet: an earlier draft
+recorded it as part of completing a sign-in link, through the public
+`signin` route. That route's input is fixed by design (`docs/DECISIONS.md`,
+decision 19) to exactly `{ action, token }` for its "complete" action, with
+nothing else read from the browser, so a locale value cannot travel on it.
+Every reader therefore gets the site default locale for these emails today;
+personalising it needs a capture path that does not touch that route's
+input, which is additive work for later.
+
+In the admin's **Membership emails** page, a **Locale** picker next to the
+email picker chooses which locale's wording you are editing. Editing a
+locale's wording there never changes another locale's: an edit you made
+before locale support existed still applies to English.
+
 ## Plugin options
 
 All options passed to `emCashPlugin()` are optional:
@@ -681,17 +854,64 @@ emCashPlugin({
 		sessionTtlDays: 30,
 		maxLinksPerEmailPerHour: 5,
 		maxLinksPerIpPerHour: 20,
+		maxLinksPerEmailPerMinute: 2,
 	},
 })
 ```
 
-By default the session cookie is `em_cash_session`, a new email link lasts 15 minutes, and a new session lasts 365 days. Each hourly limit is optional. The default email limit is three requests per address per 15 minutes. The default client limit is ten requests per minute. Ordinary sign-in, free signup and purchase verification share those request limits. Confirming a link has its own ten-attempt-per-minute allowance.
+By default the session cookie is `em_cash_session`, a new email link lasts 15 minutes, and a new session lasts 365 days. Each hourly limit is optional. The default email limit is three requests per address per 15 minutes, and, on top of that, one request per address per minute (`maxLinksPerEmailPerMinute`; 0 turns it off). The default client limit is ten requests per minute. Ordinary sign-in, free signup and purchase verification share those request limits. Confirming a link has its own ten-attempt-per-minute allowance. Every address limit counts a request whether or not the address is known, so none of them can be used to find out who has an account.
 
 Use positive whole numbers and a cookie name distinct from the host's session, the anonymous reader cookie and other applications on the same origin. Email and client limits use fixed windows starting with the first request. On Workers, EmDash reads Cloudflare's edge client address. Self-hosted sites behind a proxy can configure EmDash's `trustedProxyHeaders` or `EMDASH_TRUSTED_PROXY_HEADERS` for the address header their proxy controls. When EmDash has no trusted address, Memberships uses the anonymous reader cookie or a shared anonymous bucket. A cookie with a secure prefix requires HTTPS.
 
 Redeploy after changing these options. Links and sessions that were already issued keep their stored expiry. If you rename the cookie, every reader signs in again on their next visit. The previous cookie stops being read, and restoring its earlier name can recognise an unexpired session again. Membership access and billing continue to use their own records.
 
 The theme owns the routes for sign-in, account and checkout. Mount the verification form at `EM_CASH_SIGNIN_PATH` (default `/account`) and use that same path for component sign-in links. The theme can pass a same-site return path when it requests a link and redirect there after the confirmation POST. Read membership status on the routes that need it.
+
+### Signing out of other devices
+
+A signed-in reader can ask to be signed out everywhere else, in case a cookie or sign-in link was shared or left on a public computer. Call `signOutOtherSessions(request)` from a POST on the account page:
+
+```ts
+import { signOutOtherSessions } from "@simplethingsltd/emdash-memberships/site";
+
+const result = await signOutOtherSessions(Astro.request);
+if (result.ok) {
+	// Set result.cookies, then redirect (a fresh GET must carry the new
+	// cookie before the page reads the reader's membership).
+}
+```
+
+It revokes every session holding any subject the calling browser's own session holds, anywhere, and immediately reissues this browser a new session for the same subjects, returned as `result.cookies`. The browser making the request keeps working, under a new cookie; any other browser or tab that had the old one stops. An outstanding, unused sign-in link mailed to the reader's address before the request is also invalidated, the same way it would be by a password change elsewhere. It answers the same plain message either way and reveals nothing about how many devices there were. It needs a session to act on: a browser that is not signed in gets `{ ok: false }` and no cookie. It is rate limited like the rest of the `signin` route (its own ten-request-a-minute bucket), and, because each call scans the whole site's session and sign-in-link store rather than only the caller's own data, it also has a stricter cap of five calls a day per account, independent of that per-client bucket. Like every `signin` action, only a POST is accepted.
+
+The demo account page (`src/pages/account.astro`) wires this up as a plain form button, "Sign out of my other devices", next to "Sign out" — no JavaScript needed.
+
+### Metered reads by a verified reader
+
+A metered-free rule's **free count a day** normally resets if the reader
+clears cookies: the allowance is counted by the anonymous `em_cash_reader`
+cookie. A rule can opt in to **Count a signed-in reader's free reads by
+their proved email address** (in the main pricing form, next to **Free
+count** and **Window days**) so that once a reader has signed in with an
+emailed link, their allowance is counted by their email instead, and
+clearing cookies no longer resets it. Off by default, and off unless the
+reader has actually signed in: an anonymous reader is still counted by
+cookie exactly as before, whatever the rule says.
+
+Reads counted shortly before sign-in carry over rather than being reset: a
+read counted in the fifteen minutes before a reader signs in is folded into
+their email's count, so signing in moments after reading anonymously is
+never a free reset. A read counted longer ago than that is left out of the
+carry-over on purpose — on a shared or previously-borrowed browser (a
+library terminal, a family computer), an old anonymous count may belong to
+whoever used that browser earlier, not to whoever happens to sign in on it
+next, so it is never attached to a different person's permanent,
+email-keyed allowance. From then on the cookie's own count is kept in sync
+with the email's, so signing out again still shows the full history rather
+than a fresh allowance — toggling sign-in cannot be used to read more than
+the rule allows. Switching the setting on an existing rule only changes new
+reads; it does not rewrite a reader's history. No database migration: this
+reuses the existing plugin KV meter, keyed by email instead of by cookie for
+a verified reader.
 
 ## Theme helpers
 
@@ -705,7 +925,7 @@ import {
 	listMembershipPlans, // plans to sell on a membership page
 	finalizeCheckoutReturn, // the Stripe return on a membership page
 	ensureReaderCookie,
-	requestSignInLink, completeSignIn, signOut, isSameSitePost,
+	requestSignInLink, completeSignIn, signOut, signOutOtherSessions, isSameSitePost,
 	EM_CASH_SIGNIN_TOKEN_PARAM,
 	formatMoney, returnPathname,
 } from "@simplethingsltd/emdash-memberships/site";
@@ -733,7 +953,10 @@ Any page whose output depends on the reader must send
 | `EM_CASH_OWNER_EMAILS` | Up to five comma-separated addresses for the owner's notices. Keep it in a secret. Empty, and no owner notice is sent. |
 | `EM_CASH_SUPPORT_EMAILS` | Public support contacts shown in sign-in and lifecycle emails. |
 | `EM_CASH_WELCOME_PATH` | A path on this site the welcome email links to, such as `/videos`. |
+| `EM_CASH_READER_LOCALE` | The site's default reader locale (e.g. `fr`), used by `buildPaywallCopy()` and the theme components when a request carries no EmDash/Astro i18n locale and no component `locale` prop overrides it. Default `en`. |
+| `EM_CASH_ACCESS_ENDING_DAYS` | Days before a membership set to cancel at period end reaches its last day that the access-ending reminder is sent, 0 to 90, default 3. Only read while `member.access_ending` is on (it is off by default). |
 | `EM_CASH_CREATOR_WALLET`, `EM_CASH_X402_NETWORK`, `X402_FACILITATOR_URL` | Optional x402 settings. |
+| `EM_CASH_SIGN_OUT_ENDED_SUBSCRIPTIONS` | Only `true` turns on signing a reader out when their subscription ends outright (see "Signing a reader out when their membership ends"). Off by default. |
 
 ## Membership emails
 
@@ -748,6 +971,8 @@ the status page says so. Links are built on `PUBLIC_SITE_URL`.
 | Cancelled at period end, or outright | Cancellation confirmed, with the date access ends (on) | Member cancelled (on) |
 | Ended: cancelled outright, period ran out, or Stripe ended it unpaid | Membership ended (on) | Membership ended (on) |
 | A renewal was paid | off: verify Stripe's receipt is enabled | off |
+| A paid plan's application was approved (plans on request) | Application approved, with a link to join (on) | not sent |
+| Access set to end soon (scheduled cancellation, `EM_CASH_ACCESS_ENDING_DAYS` before the last day) | **off** | — |
 
 Each is sent at most once per occurrence, however Stripe repeats or reorders
 its events. Importing members, "Check against Stripe", access you give by hand
@@ -758,6 +983,75 @@ flags the failed-payment sender dependency but cannot inspect Stripe's email
 settings or prove delivery. Verify the correct account and mode, coordinate
 senders to avoid duplicate notices, and assign follow-up for problems found
 only by reconciliation.
+
+## Signing a reader out when their membership ends
+
+Set `EM_CASH_SIGN_OUT_ENDED_SUBSCRIPTIONS=true` to revoke a reader's sessions
+the moment their subscription ends outright in Stripe: the same instant the
+"Membership ended" event above is decided, not a scheduled cancellation, a
+pause, or a `past_due` subscription still inside its grace period. It is off
+by default.
+
+Before revoking anything, the plugin checks whether the same reader still
+holds other live access: another subscription, an owner grant, a gift, a
+team seat, or a one-time purchase, under the same email, Stripe customer, or
+any other subject actually held by a session this would otherwise revoke
+(for example a one-off purchase's customer created under a different typed
+email at checkout, decisions 13/14 — a plain email-based lookup never finds
+that on its own, so the sessions about to be revoked are also checked for
+what they themselves hold). If any of that is live, nothing is revoked. The
+check reuses the same subject lookup sign-in and access checks already use,
+plus one read of the sessions it is about to act on, so it costs no more
+storage queries than a sign-out already does.
+
+This is off by default because that check has one known gap: it still
+cannot resolve an x402 wallet subject to a live entitlement unless that
+wallet shares a session with the ending subscription's own customer (in
+which case the check above does find it). A wallet purchase made on a
+*different* browser, under an address never linked to this subscription's
+email, is simply never a candidate for revocation in the first place — its
+own session is never touched, because revoking only ever acts on sessions
+that hold one of the subjects already in question. The gap that remains is
+narrower than it looks: it is not yet proven gap-free for every arrangement
+of sessions and subjects a site could end up with, so it stays off by
+default until that is shown, rather than because a specific failure is
+still known. Turn it on once you are satisfied it suits your site, or wait
+for that proof.
+
+Claimed once per ending, like a membership email's claim, but only once an
+ending actually results in a revoke — never on a decision that found other
+access live at the time. A later, unrelated ending for the same mailbox is
+always free to reconsider an earlier one that was skipped for that reason,
+and when it does revoke, it sweeps up every subject the mailbox's own
+expansion found, not just its own subscription's — so a session an earlier
+race left behind is still recovered the next time anything in the mailbox
+is confirmed to have no other live access anywhere.
+
+The sign-out is recorded in the member's event history (`member.signed_out`,
+actor `system:subscription-ended`) and happens at most once per ending,
+however many times Stripe redelivers or reorders the webhook.
+
+### Access-ending reminder
+
+Off by default. Turn it on with `EM_CASH_EMAILS=member.access_ending=on`. It
+uses the same scheduled lifecycle task and KV claim as the trial-ending
+reminder and the win-back invitation: a webhook that schedules a
+cancellation (sets it to end at period end) queues the reminder
+`EM_CASH_ACCESS_ENDING_DAYS` (default 3) before the last day access is
+covered, and the scheduler sends it once that date arrives.
+
+- **Sent at most once per cancellation.** The queued job's key is the
+  subscription and the access-end date it was scheduled from; cancelling,
+  resuming and cancelling again for the same date never sends it twice.
+- **Not sent if the reader resumes.** When the reminder falls due, it is
+  checked again against the subscription record a webhook has kept in
+  sync: if the member has resumed (no longer set to cancel) or the access
+  date has changed, nothing is sent and the job is recorded as skipped.
+  That check reads only the stored record, so this reminder makes no
+  Stripe call of its own, unlike the trial-ending reminder.
+- **Editable and translated like the other scheduled emails:** the admin's
+  locale picker applies here too, and it ships in English, French, German,
+  Spanish and Italian.
 
 ## Keep gated bodies out of search
 
@@ -987,6 +1281,68 @@ accepts JSON such as:
 ```
 
 Reuse the same operation key when retrying the same reward.
+
+### Comments for members only
+
+**This is a UI convenience, not a security boundary.** It hides the comment
+form and comment list from a reader without the right capability. It does
+**not**, and cannot, restrict EmDash's own comment API
+(`/_emdash/api/comments/:collection/:contentId`), which Memberships has no
+hook into: `GET` lists approved comments and `POST` submits one, both
+public and checked only against the collection's `comments_enabled` flag
+and EmDash's own anti-spam checks, never against a membership or capability.
+Anyone who knows or guesses the collection and content ID -- often just its
+slug -- can read every approved comment and post a new one directly,
+sign-in, subscription and capability notwithstanding, no matter what this
+page decides. This is the same kind of gap decision 17 records for search
+(see "Keep gated bodies out of search" above and
+`docs/SECURITY_BOUNDARIES.md` > "Search and gated collections"): EmDash
+Memberships can gate what a *page* renders, never a core EmDash API it does
+not own.
+
+Use this pattern only where showing the widget to the wrong reader, not the
+underlying comments themselves, is the problem you are solving -- for
+example, keeping a casual visitor from being invited to comment on content
+they have not paid for, where an occasional reader who finds the direct API
+URL is an accepted, minor leak. Do **not** use it as the only protection for
+a discussion area that must actually stay private; there is currently no
+way for this plugin to enforce that, and enabling `comments_enabled` on a
+collection says so to anyone with its API path regardless of this check.
+
+Where you do want the convenience: create a named entitlement (Memberships
+→ Named entitlements), for example `comments`, add it to the plan(s) that
+should allow commenting, then check it before rendering the form and the
+list. `memberOnlyAccess()` is a small wrapper around
+`hasMembershipCapability()` that also chooses what to say when the reader
+may not comment, using `getMembershipStatus()` to tell "not signed in" from
+"signed in, wrong plan" apart:
+
+```astro
+---
+import { memberOnlyAccess } from "@simplethingsltd/emdash-memberships/site";
+import { Comments, CommentForm } from "emdash/ui";
+
+Astro.cache.set(false);
+Astro.response.headers.set("Cache-Control", "private, no-store");
+const access = await memberOnlyAccess(Astro.request, "comments");
+---
+{access.allowed ? (
+  <>
+    <CommentForm collection="posts" contentId={post.data.id} />
+    <Comments collection="posts" contentId={post.data.id} threaded />
+  </>
+) : (
+  <p>{access.message} <a href="/membership">See membership plans</a>.</p>
+)}
+```
+
+`memberOnlyAccess()` takes any named capability, not only `comments`, so the
+same pattern gates any other members-only block. A page using it still needs
+its own `Cache-Control: private, no-store`, exactly as the "archive" example
+above does, because the response depends on the reader.
+`test/comment-gate-example.test.ts` renders this pattern (minus EmDash's own
+comments database, which that test does not need) for a reader with the
+capability, a signed-out reader and a signed-in reader on the wrong plan.
 
 ## Preparing D1 indexes for an RCP import
 
@@ -1236,8 +1592,9 @@ curl --request POST "$EMDASH_URL/_emdash/api/mcp" \
 
 The host registers `em-cash__members_stats`, `em-cash__members_plans`,
 `em-cash__members_find`, `em-cash__members_get`, `em-cash__members_rules`,
-`em-cash__members_check_access`, `em-cash__members_events` and
-`em-cash__members_grant_pro`. All tools require an administrator identity.
+`em-cash__members_check_access`, `em-cash__members_events`,
+`em-cash__members_grant_pro`, `em-cash__members_requests` and
+`em-cash__members_expiring`. All tools require an administrator identity.
 Member search and the event/rule lists return opaque pagination cursors.
 Access checks use a published entry locator and simulate the verified
 mailbox's entitlements, without consuming metered reads or settling payments.
@@ -1245,9 +1602,43 @@ The grant tool is marked destructive. Supply `email`, `planId`, `days`, `key`
 and `reason`, reusing the same key and arguments if retrying. The grant and
 its event retain the authenticated staff actor.
 
+`members_requests` is read-only and lists pending plan applications (plans
+on request), oldest first: applicant email, plan ID, scope and profile
+answers, paged with a cursor like the member and event lists. There is no
+MCP tool to approve or reject one; use the **Plan requests** admin page.
+
+`members_expiring` lists memberships losing access inside a window of `days`
+(default 14, maximum 90): a subscription set to cancel or past due, a trial
+ending, and an owner grant, gift, founding offer or team seat with an end
+date. It is read-only, makes no Stripe calls and is paged the same way as
+`members_find`: keep calling with the returned `cursor` until it is null,
+even through an empty page. The same list is in the admin under
+**Memberships → Ending soon**.
+
 EmDash 1.8.0 scopes MCP access per plugin, so the Memberships MCP scope
 allows its consented read operations and keyed grant operation. Ordinary
 content-read tokens and editors fail the host's scope or role checks.
+
+### MCP call audit records
+
+From 0.7.0, every call that reaches a native MCP tool's route — whichever of
+EmDash's front doors it arrives through — records who called it (the EmDash
+user ID this route's own check verified, or "unknown" if that fallback is
+ever reached), which tool, a SHA-256 digest of the call's input (never the
+input itself, so an address passed to `members_get` or `members_grant_pro`
+is never stored in clear here), and whether it succeeded. EmDash 1.8 gives a
+native plugin no API to write to the host's own audit log, so this keeps a
+record of its own. A call that EmDash's own permission check refuses,
+before this plugin's route runs at all, is not in this table: for a genuine
+MCP-protocol call, EmDash's own audit log already has it; for the
+equivalent authenticated admin JSON route, nothing does today. A storage
+problem while recording never fails the tool call itself — it is logged and
+the most recent failure is shown as a banner on **Memberships → Ending
+soon**, next to a table of the last 25 calls. Rows are kept for 30 days;
+pruning runs roughly hourly and keeps going within that hour while it keeps
+finding a full page to remove, up to a bounded number of pages, so normal
+volumes stay near the 30-day steady state. See
+`docs/MEMBERSHIPS_0_7_MCP.md` for the full design.
 
 ### Membership events and integrations
 

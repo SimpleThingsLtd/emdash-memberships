@@ -1,0 +1,65 @@
+---
+// Starter protected article page, written by `emdash-memberships init`.
+//
+// This is a trimmed version of the reference implementation published at
+// https://emdashmemberships.com/examples.md (src/pages/posts/[slug].astro),
+// adjusted for the --collection this site chose. `test/init-templates-match-examples.test.mjs`
+// checks every call this page makes to the plugin still appears in that
+// reference, so this file cannot silently fall behind it. Left out on
+// purpose: articleAccessMarkup(), which extends the page's JSON-LD with the
+// access decision -- an SEO embellishment, not part of the gate itself.
+import { getEmDashEntry, getSeoMeta } from "emdash";
+import { PortableText } from "emdash/ui";
+import { getMembershipStatus, resolveProtectedPostRequest, selectPostResponseBlocks } from "@simplethingsltd/emdash-memberships/site";
+import EmCashPaywall from "@simplethingsltd/emdash-memberships/components/EmCashPaywall.astro";
+
+const collection = "__COLLECTION__";
+const slug = Astro.params.slug!;
+const { entry, isPreview, cacheHint } = await getEmDashEntry(collection, slug);
+Astro.cache.set(cacheHint);
+// Protecting an entry can change who may read it without publishing a new revision.
+Astro.cache.set(false);
+Astro.response.headers.set("Cache-Control", "private, no-store");
+if (!entry) return new Response("Not found", { status: 404, headers: { "Cache-Control": "private, no-store" } });
+
+const { title, content = [], excerpt } = entry.data;
+const locator = { collection, entryId: entry.data.id, slug };
+const gate = await resolveProtectedPostRequest({
+  request: Astro.request,
+  isPreview,
+  content: { ...locator, contentId: `${collection}/${slug}`, title, content, excerpt, url: Astro.url.href },
+  stripeSessionId: Astro.url.searchParams.get("session_id"),
+  checkoutMode: Astro.url.searchParams.get("em_cash_mode"),
+});
+for (const instruction of gate.cookies) {
+  const { name, value, ...options } = instruction;
+  Astro.cookies.set(name, value, { path: "/", httpOnly: true, sameSite: "lax", ...options });
+}
+if (gate.redirectTo) return new Response(null, { status: 302, headers: { "Cache-Control": "private, no-store", Location: gate.redirectTo } });
+if (gate.response) return gate.response;
+for (const [name, value] of Object.entries(gate.headers)) Astro.response.headers.set(name, value);
+const visibleBlocks = selectPostResponseBlocks({ hasAccess: gate.hasAccess, content, previewBlocks: gate.previewBlocks });
+const paywall = gate.paywall && {
+  ...gate.paywall,
+  stripeEnabled: gate.paywall.stripeEnabled && (await getMembershipStatus(Astro.request)).stripeCheckoutAvailable === true,
+};
+const pageUrl = new URL(Astro.url.pathname, Astro.site ?? Astro.url);
+const seo = getSeoMeta(entry, { siteUrl: pageUrl.origin, path: pageUrl.pathname });
+---
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>{title}</title>
+    {seo.description && <meta name="description" content={seo.description} />}
+  </head>
+  <body>
+    <article>
+      <h1>{title}</h1>
+      {excerpt && <p>{excerpt}</p>}
+      <PortableText value={visibleBlocks} />
+      {!gate.hasAccess && paywall && (
+        <EmCashPaywall locator={locator} paywall={paywall} checkoutState={Astro.url.searchParams.get("em_cash_checkout")} />
+      )}
+    </article>
+  </body>
+</html>

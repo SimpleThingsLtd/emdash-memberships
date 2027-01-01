@@ -1,0 +1,160 @@
+---
+import {
+	interpolate,
+	readerDefaultLocale,
+	readerMessages,
+	resolveReaderLocale,
+	type MembershipPlan,
+} from "../dist/site.js";
+import EmCashProfileFields from "./EmCashProfileFields.astro";
+import type { memberProfile } from "../dist/site.js";
+
+/**
+ * Joinable free plans, and the "apply" form for any plan (free or paid)
+ * the publisher marked as needing approval. Pass it only plans that are
+ * `kind === "free"` or `requiresApproval`; a plan a reader can check out
+ * immediately belongs in `EmCashSubscribe` instead.
+ *
+ * A free plan with no approval needed joins in one click, through the same
+ * grant path an owner's hand-given access uses. An approval-required plan
+ * (free or paid) shows an apply form instead: applying stores the
+ * application pending and grants nothing by itself. `pendingRuleIds` (from
+ * `getMembershipStatus().pendingRequests`) shows "Application pending" in
+ * place of the form for a plan this reader already applied to.
+ *
+ * Unstyled apart from stable `em-cash-free-plan*` class names. Import
+ * `@simplethingsltd/emdash-memberships/styles.css` for the default look.
+ */
+interface Props {
+	plans: MembershipPlan[];
+	pendingRuleIds?: string[];
+	/** From `memberProfile(request)`, for the apply form's optional profile questions. */
+	profile?: Awaited<ReturnType<typeof memberProfile>>;
+	/** The site's sign-in page (EM_CASH_SIGNIN_PATH). Default "/account". */
+	signInPath?: string;
+	/** Overrides the reader's locale. See `EmCashPaywall`'s `locale` prop. */
+	locale?: string;
+}
+
+const { plans, pendingRuleIds = [], profile, signInPath = "/account", locale: localeOverride } = Astro.props;
+const locale = resolveReaderLocale({
+	override: localeOverride,
+	astroLocale: Astro.currentLocale,
+	siteDefaultLocale: readerDefaultLocale(),
+});
+const t = readerMessages(locale).freePlan;
+const subscribe = readerMessages(locale).subscribe;
+const shared = readerMessages(locale).shared;
+const cards = plans.map((plan) => ({
+	ruleId: plan.ruleId,
+	heading:
+		plan.name ??
+		(plan.scopeType === "site" ? subscribe.fullSiteMembership : interpolate(subscribe.scopeMembership, { scope: plan.scopeKey })),
+	description: plan.description ?? null,
+	free: plan.kind === "free",
+	needsApproval: plan.requiresApproval,
+	pending: pendingRuleIds.includes(plan.ruleId),
+}));
+---
+
+{
+	cards.length > 0 && (
+		<section class="em-cash-free-plan" data-em-cash-free-plan>
+			{cards.map((card) => (
+				<div class="em-cash-free-plan__plan" data-rule-id={card.ruleId}>
+					<h2 class="em-cash-free-plan__title">{card.heading}</h2>
+					{card.description && <p class="em-cash-free-plan__description">{card.description}</p>}
+					{card.pending ? (
+						<p class="em-cash-free-plan__meta">{t.applicationPending}</p>
+					) : card.needsApproval ? (
+						<form class="em-cash-free-plan__apply" data-em-cash-apply data-rule-id={card.ruleId}>
+							{profile && <EmCashProfileFields profile={profile} />}
+							<button type="submit" class="em-cash-free-plan__button em-cash-button em-cash-button--primary">
+								{card.free ? t.applyToJoin : t.applyForThisPlan}
+							</button>
+						</form>
+					) : (
+						<button
+							type="button"
+							class="em-cash-free-plan__button em-cash-button em-cash-button--primary"
+							data-em-cash-join
+							data-rule-id={card.ruleId}
+						>
+							{t.joinForFree}
+						</button>
+					)}
+				</div>
+			))}
+			<p class="em-cash-free-plan__status" data-em-cash-free-plan-status role="status"></p>
+			<p data-em-cash-free-plan-signin hidden>
+				{t.alreadyAppliedQuestion}<a href={signInPath}>{shared.signIn}</a>{t.toSeeYourPlans}
+			</p>
+		</section>
+	)
+}
+
+<script is:inline define:vars={{ t }}>
+	document.querySelectorAll("[data-em-cash-free-plan]").forEach((root) => {
+		if (root.hasAttribute("data-em-cash-bound")) return;
+		root.setAttribute("data-em-cash-bound", "");
+		const status = root.querySelector("[data-em-cash-free-plan-status]");
+		const signInHint = root.querySelector("[data-em-cash-free-plan-signin]");
+		if (!status) return;
+		const call = async (path, payload) => {
+			const response = await fetch("/_emdash/api/plugins/em-cash/" + path, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(payload),
+			});
+			const body = await response.json();
+			const data = body?.data;
+			if (!response.ok || (data && data.ok === false)) {
+				const message = data?.message ?? data?.error ?? body?.error?.message ?? t.requestFailed;
+				throw new Error(message);
+			}
+			return data;
+		};
+		root.querySelectorAll("[data-em-cash-join]").forEach((button) => {
+			button.addEventListener("click", async () => {
+				button.disabled = true;
+				status.textContent = t.joining;
+				try {
+					const data = await call("free-plan", { action: "join", ruleId: button.getAttribute("data-rule-id") });
+					status.textContent = data?.message ?? t.joinedThisPlan;
+					button.disabled = true;
+					button.textContent = t.joined;
+				} catch (error) {
+					button.disabled = false;
+					status.textContent = error instanceof Error ? error.message : t.unableToJoinPlan;
+					if (signInHint) signInHint.hidden = false;
+				}
+			});
+		});
+		root.querySelectorAll("[data-em-cash-apply]").forEach((form) => {
+			form.addEventListener("submit", async (event) => {
+				event.preventDefault();
+				const button = form.querySelector("button");
+				if (button) button.disabled = true;
+				status.textContent = t.sendingApplication;
+				try {
+					const answers = {};
+					new FormData(form).forEach((value, key) => {
+						if (!key.startsWith("profile_")) return;
+						answers[key.slice(8)] = value;
+					});
+					const data = await call("membership-request", {
+						action: "apply",
+						ruleId: form.getAttribute("data-rule-id"),
+						answers,
+					});
+					status.textContent = data?.message ?? t.applicationReceived;
+					form.hidden = true;
+				} catch (error) {
+					if (button) button.disabled = false;
+					status.textContent = error instanceof Error ? error.message : t.unableToSendApplication;
+					if (signInHint) signInHint.hidden = false;
+				}
+			});
+		});
+	});
+</script>

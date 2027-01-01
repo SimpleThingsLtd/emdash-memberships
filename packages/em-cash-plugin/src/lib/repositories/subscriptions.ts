@@ -1,6 +1,6 @@
 import type { StorageCollection } from "emdash";
 
-import type { SubscriptionRecord } from "../types.js";
+import type { SubscriptionRecord, SubscriptionStatus } from "../types.js";
 
 export interface SubscriptionsRepository {
 	get(id: string): Promise<SubscriptionRecord | null>;
@@ -36,6 +36,16 @@ export interface SubscriptionsRepository {
 	 * page; it is null after the last.
 	 */
 	listImported(input: {
+		limit: number;
+		cursor: string | null;
+	}): Promise<{ records: SubscriptionRecord[]; cursor: string | null }>;
+	/**
+	 * One page of records with one of these statuses, in storage order. One
+	 * indexed query on `status`; the `members_expiring` MCP tool and the
+	 * "Ending soon" admin panel filter the page to a date window in memory.
+	 */
+	listEndingSoon(input: {
+		statuses: readonly SubscriptionStatus[];
 		limit: number;
 		cursor: string | null;
 	}): Promise<{ records: SubscriptionRecord[]; cursor: string | null }>;
@@ -144,6 +154,20 @@ export function createSubscriptionsRepository(
 				records: result.items
 					.map((item) => item.data)
 					.filter((record) => record.importSource === "restrict-content-pro"),
+				cursor: result.cursor ?? null,
+			};
+		},
+
+		async listEndingSoon({ statuses, limit, cursor }) {
+			const result = await collection.query({
+				where: { status: { in: [...statuses] } },
+				limit,
+				...(cursor ? { cursor } : {}),
+			});
+			return {
+				records: result.items
+					.map((item) => item.data)
+					.filter((record) => (statuses as readonly string[]).includes(record.status)),
 				cursor: result.cursor ?? null,
 			};
 		},

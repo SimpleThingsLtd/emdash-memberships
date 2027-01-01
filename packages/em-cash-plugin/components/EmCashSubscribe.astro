@@ -1,7 +1,11 @@
 ---
 import {
 	buildPlanCheckoutRequest,
-	formatMoney,
+	formatReaderMoney,
+	interpolate,
+	readerDefaultLocale,
+	readerMessages,
+	resolveReaderLocale,
 	returnPathname,
 	type MembershipPlan,
 } from "../dist/site.js";
@@ -35,6 +39,8 @@ interface Props {
 	checkoutFormPath?: string;
 	/** Use the site's server-rendered verification form when its public signin API is closed. */
 	verificationMode?: "inline" | "redirect";
+	/** Overrides the reader's locale. See `EmCashPaywall`'s `locale` prop. */
+	locale?: string;
 }
 
 const {
@@ -47,7 +53,16 @@ const {
 	signInPath = "/account",
 	checkoutFormPath = "/membership/checkout",
 	verificationMode = "inline",
+	locale: localeOverride,
 } = Astro.props;
+
+const locale = resolveReaderLocale({
+	override: localeOverride,
+	astroLocale: Astro.currentLocale,
+	siteDefaultLocale: readerDefaultLocale(),
+});
+const t = readerMessages(locale).subscribe;
+const shared = readerMessages(locale).shared;
 
 const verifyFrom = returnPathname(verificationReturnPath ?? Astro.url.pathname);
 const signInHref = `${signInPath}?from=${encodeURIComponent(verifyFrom)}`;
@@ -60,15 +75,18 @@ const cards = plans.map((plan) => ({
 	teamSeatsMax: plan.teamSeatsMax,
 	heading:
 		plan.name ??
-		(plan.scopeType === "site" ? "Full site membership" : `${plan.scopeKey} membership`),
+		(plan.scopeType === "site" ? t.fullSiteMembership : interpolate(t.scopeMembership, { scope: plan.scopeKey })),
 	description: plan.description ?? null,
 	promotionCodes: plan.promotionCodes,
-	trial: plan.trialDays ? `First-time subscribers get a ${plan.trialDays}-day free trial.` : null,
+	trial: plan.trialDays ? interpolate(t.trial, { days: plan.trialDays }) : null,
 	offers: plan.offers.map((offer) => ({
 		availability: offer.availability,
-		label: plan.name
-			? `Subscribe to ${plan.name} for ${formatMoney(offer.price, plan.currency)} a ${offer.interval}${plan.teamSeatsMax ? " per seat" : ""}`
-			: `Subscribe for ${formatMoney(offer.price, plan.currency)} a ${offer.interval}${plan.teamSeatsMax ? " per seat" : ""}`,
+		label:
+			interpolate(plan.name ? t.subscribeToPlanFor : t.subscribeFor, {
+				name: plan.name ?? "",
+				price: formatReaderMoney(offer.price, plan.currency, locale),
+				interval: offer.interval,
+			}) + (plan.teamSeatsMax ? t.perSeat : ""),
 		payload: JSON.stringify(
 			buildPlanCheckoutRequest({
 				ruleId: plan.ruleId,
@@ -98,8 +116,8 @@ const cards = plans.map((plan) => ({
 					{card.trial && <p class="em-cash-subscribe__meta">{card.trial}</p>}
 					<form method="post" action={checkoutFormPath} class="em-cash-subscribe__actions">
 						<input type="hidden" name="verificationFrom" value={verifyFrom} />
-						{card.promotionCodes && <label>Promotion code (optional) <input name="promotionCode" maxlength="48" autocomplete="off" /></label>}
-						{card.teamSeatsMax && <label>Seats <input name="quantity" type="number" min="1" max={card.teamSeatsMax} value="1" required /></label>}
+						{card.promotionCodes && <label>{shared.promotionCodeLabel} <input name="promotionCode" maxlength="48" autocomplete="off" /></label>}
+						{card.teamSeatsMax && <label>{t.seatsLabel} <input name="quantity" type="number" min="1" max={card.teamSeatsMax} value="1" required /></label>}
 						{stripeEnabled &&
 							card.offers.map((offer, index) => (
 								<button
@@ -115,7 +133,7 @@ const cards = plans.map((plan) => ({
 									data-checkout-payload={offer.payload}
 								>
 									{offer.label}
-									{offer.availability?.ended ? " · offer ended" : offer.availability?.remaining != null ? ` · ${offer.availability.remaining} places available` : ""}
+									{offer.availability?.ended ? ` · ${shared.offerEnded}` : offer.availability?.remaining != null ? ` · ${interpolate(shared.placesAvailable, { count: offer.availability.remaining })}` : ""}
 								</button>
 							))}
 					</form>
@@ -123,22 +141,22 @@ const cards = plans.map((plan) => ({
 			))}
 			{!stripeEnabled && (
 				<p class="em-cash-subscribe__meta">
-				Card checkout is currently unavailable.
+				{t.cardCheckoutUnavailable}
 				</p>
 			)}
 			<p class="em-cash-subscribe__status" data-em-cash-subscribe-status role="status"></p>
-			{verificationMode === "inline" && <EmCashPurchaseVerification returnPath={verifyFrom} />}
-			<p data-em-cash-management hidden><a href={signInPath}>Manage your membership or recover access</a></p>
+			{verificationMode === "inline" && <EmCashPurchaseVerification returnPath={verifyFrom} locale={locale} />}
+			<p data-em-cash-management hidden><a href={signInPath}>{shared.manageOrRecover}</a></p>
 			{showSignIn && (
 				<p class="em-cash-subscribe__signin">
-					Already bought this? <a href={signInHref}>Sign in</a>
+					{shared.alreadyBoughtQuestion} <a href={signInHref}>{shared.signIn}</a>
 				</p>
 			)}
 		</section>
 	)
 }
 
-<script is:inline>
+<script is:inline define:vars={{ creatingCheckout: shared.creatingCheckout, unableToStartCheckout: shared.unableToStartCheckout, unableToStartStripeCheckout: shared.unableToStartStripeCheckout, crossOriginVerificationUnavailable: t.crossOriginVerificationUnavailable }}>
 	document.querySelectorAll("[data-em-cash-subscribe]").forEach((root) => {
 		// This script is repeated for every use of the component on a page.
 		// Each block of buttons is wired once, so a press sends one request.
@@ -151,7 +169,7 @@ const cards = plans.map((plan) => ({
 			button.addEventListener("click", async (event) => {
 				event.preventDefault();
 				button.disabled = true;
-				status.textContent = "Creating Stripe Checkout...";
+				status.textContent = creatingCheckout;
 				try {
 					const response = await fetch("/_emdash/api/plugins/em-cash/checkout", {
 						method: "POST",
@@ -167,7 +185,7 @@ const cards = plans.map((plan) => ({
 					if (data?.verificationRequired) {
 						if (root.getAttribute("data-verification-mode") === "redirect") {
 							const target = new URL(data.verificationUrl, window.location.href);
-							if (target.origin !== window.location.origin) throw new Error("Email verification is unavailable. Please use the account page.");
+							if (target.origin !== window.location.origin) throw new Error(crossOriginVerificationUnavailable);
 							const from = root.getAttribute("data-verification-return-path");
 							if (from) target.searchParams.set("from", from);
 							window.location.href = target.href;
@@ -179,13 +197,13 @@ const cards = plans.map((plan) => ({
 					}
 					if (data?.managementUrl) root.querySelector("[data-em-cash-management]").hidden = false;
 					if (!response.ok || !data?.enabled || !data?.redirectUrl) {
-						throw new Error(data?.error ?? payload?.error?.message ?? "Unable to start checkout");
+						throw new Error(data?.error ?? payload?.error?.message ?? unableToStartCheckout);
 					}
 
 					window.location.href = data.redirectUrl;
 				} catch (error) {
 					status.textContent =
-						error instanceof Error ? error.message : "Unable to start Stripe checkout";
+						error instanceof Error ? error.message : unableToStartStripeCheckout;
 				} finally {
 					button.disabled = false;
 				}

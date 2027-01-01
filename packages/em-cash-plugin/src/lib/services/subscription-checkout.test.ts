@@ -5,13 +5,18 @@ vi.mock("stripe", () => ({ default: class { checkout = { sessions: stripe }; } }
 
 import { createCountedTestRepositories, createTestConfig, createTestContent, createTestRepositories } from "../test-utils.js";
 import { eraseMember } from "../member-tools/erase.js";
+import { DEFAULT_READER_SIGN_IN } from "../reader-signin-policy.js";
 import { EM_CASH_SIGNIN_TOKEN_PARAM, type CheckoutRouteInput, type RuleRecord, type SessionSubject, type SubscriptionRecord } from "../types.js";
 import { handleCheckout } from "./checkout.js";
 import { currentSession } from "./reader-session.js";
 import { completeSignIn, requestSignInLink } from "./sign-in.js";
 import { startVerifiedSubscriptionCheckout } from "./subscription-checkout.js";
 
-const config = createTestConfig({ stripeSecretKey: "sk_test_example", publicSiteUrl: "https://example.com", currency: "gbp" });
+// The mailbox-verification tests below issue several sign-in link requests for
+// one address within the same instant to exercise the 15-minute address
+// bucket, so the separate one-per-minute bucket is turned off here.
+const config = createTestConfig({ stripeSecretKey: "sk_test_example", publicSiteUrl: "https://example.com", currency: "gbp",
+	readerSignIn: { ...DEFAULT_READER_SIGN_IN, maxLinksPerEmailPerMinute: 0 } });
 const now = new Date("2026-11-17T22:00:00.000Z");
 const plan: RuleRecord = {
 	id: "rule-membership", scopeType: "site", scopeKey: "default", model: "subscription", priceUsd: 25,

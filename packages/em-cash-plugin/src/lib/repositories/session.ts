@@ -23,6 +23,17 @@ export interface SessionRepository {
 	create(input: {
 		subjects: SessionSubject[];
 		expiresAt: string | null;
+		/**
+		 * The instant to stamp as `createdAt`, in place of a fresh `new Date()`
+		 * read. A caller that revokes sessions up to a cutoff and then
+		 * immediately reissues one of its own (`signOutOtherSessions`) must
+		 * guarantee the reissued session's `createdAt` is later than that
+		 * cutoff; an independent clock read taken a moment later is usually
+		 * later, but not guaranteed to be under a near-simultaneous second
+		 * call. Passing the same `now` the cutoff was built from removes the
+		 * gap instead of relying on it being small.
+		 */
+		now?: Date;
 	}): Promise<{ token: string; session: SessionRecord }>;
 	/** Removes the session a token points at. Signing out uses this. */
 	delete(token: string): Promise<void>;
@@ -88,11 +99,11 @@ export function createSessionRepository(kv: KVAccess): SessionRepository {
 			return toSessionRecord(await kv.get<unknown>(SESSION_PREFIX + token));
 		},
 
-		async create({ subjects, expiresAt }) {
+		async create({ subjects, expiresAt, now }) {
 			const token = randomUUID();
 			const session: SessionRecord = {
 				subjects: normalizeSessionSubjects(subjects),
-				createdAt: new Date().toISOString(),
+				createdAt: (now ?? new Date()).toISOString(),
 				expiresAt,
 			};
 			await kv.set(SESSION_PREFIX + token, session);

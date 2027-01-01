@@ -1,0 +1,31 @@
+---
+// Theme example for README.md > "Comments for members only", kept honest by
+// comment-gate-example.test.ts: a real .astro file, rendered through Astro's
+// container, not just a prose snippet that could silently stop matching the
+// plugin's actual exports.
+//
+// In a real theme this imports from "@simplethingsltd/emdash-memberships/site"
+// and wraps emdash/ui's <CommentForm> and <Comments> (see the README section
+// for the full version with those two rendered). This fixture renders
+// whatever is passed in the default slot instead, so the test can check the
+// gate itself without needing a live EmDash comments database.
+import { memberOnlyAccess } from "../../src/site.js";
+
+interface Props {
+	capability?: string;
+}
+const { capability = "comments" } = Astro.props;
+
+// The Astro 7 test container can omit the cache provider.
+Astro.cache?.set(false);
+Astro.response.headers.set("Cache-Control", "private, no-store");
+const access = await memberOnlyAccess(Astro.request, capability);
+---
+{access.allowed ? (
+	<slot />
+) : (
+	<p class="em-cash-comment-gate-message">
+		{access.message}
+		{" "}<a href="/membership">See membership plans</a>.
+	</p>
+)}

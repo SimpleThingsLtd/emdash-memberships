@@ -62,6 +62,10 @@ export const SIGNIN_COMPLETED = "You are signed in.";
 /** The route could not answer (for example it was down). Says nothing about any address. */
 export const SIGNIN_FAILED = "Sign-in is not available just now. Try again in a moment.";
 export const SIGNED_OUT = "You are signed out.";
+/** Answered by "sign out of other devices" to a browser with no session. */
+export const NOT_SIGNED_IN = "You are not signed in.";
+/** Answered by "sign out of other devices" on success. Says nothing about how many, so it never reveals device count. */
+export const SIGNED_OUT_OTHERS = "Every other device signed in as you has been signed out. This device stays signed in.";
 
 export function sessionCookie(token: string, secure: boolean, policy = getEmCashConfig().readerSignIn): CookieInstruction {
 	return {

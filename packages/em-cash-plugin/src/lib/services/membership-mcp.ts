@@ -1,4 +1,4 @@
-import { definePluginRoute, PluginRouteError, type KVAccess } from "emdash";
+import { definePluginRoute, PluginRouteError, type KVAccess, type LogAccess } from "emdash";
 import { z } from "zod";
 import {
 	COLLECTION_SLUG_PATTERN,
@@ -26,6 +26,16 @@ import { membershipPopulation, subscriptionStates, summarizeMemberships } from "
 import { expandVerifiedSessionSubjects } from "./reader-session.js";
 import { conversionCohorts, recurringRevenueReport } from "./recurring-revenue.js";
 import { teamEntitlements } from "./teams.js";
+import { expiringInput, membersEndingSoon } from "./membership-expiring.js";
+
+/**
+ * How long an MCP call's audit row is kept. Bounds the `mcp_audit_log`
+ * collection's size; see docs/MEMBERSHIPS_0_7_MCP.md.
+ */
+export const MCP_AUDIT_RETENTION_DAYS = 30;
+/** Plugin KV key for the most recent audit write failure, surfaced in the admin panel. */
+export const MCP_AUDIT_FAILURE_KV_KEY = "em-cash:mcp-audit-last-failure";
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const page = z
 	.object({
@@ -116,12 +126,26 @@ export const membershipMcpTools = {
 		input: grantInput,
 		destructive: true,
 	},
+	members_requests: {
+		description:
+			"List pending applications for a plan that needs approval, oldest first: applicant email, plan ID, profile answers and the date applied. Read only; approve or reject these from the Plan requests admin page.",
+		route: "mcp/requests",
+		input: page,
+	},
+	members_expiring: {
+		description:
+			"List memberships that will lose access within a window of days (default 14, maximum 90): a subscription set to cancel, one past due (with the date its grace period runs out), a trial ending, and an owner grant, gift, founding offer or team seat with an end date. Read-only: it makes no Stripe calls and spends no metered read. Continue with the returned cursor, even when a page is empty.",
+		route: "mcp/expiring",
+		input: expiringInput,
+	},
 };
 
 interface MembershipMcpContext {
 	kv: KVAccess;
 	request: Request;
 	user?: { id: string; role: number };
+	/** Always present from a real plugin context; optional here only so unit test fixtures need not supply it. */
+	log?: LogAccess;
 }
 export interface MembershipMcpLookup {
 	register?: RegisterFilter;
@@ -153,9 +177,61 @@ function mailbox(input: string): string {
 	return email;
 }
 
+/**
+ * Records one audit row per call, win or lose: who called it, which tool,
+ * a digest of the input (never the input itself) and the outcome. Never
+ * throws, so a storage problem here never fails the tool call it is
+ * recording; it is logged and the most recent failure is kept in KV for
+ * the admin panel instead.
+ *
+ * Only runs for a call that reaches this route's `handler` at all. In
+ * production that already means the host's own front door (the admin JSON
+ * route's `authorizePrivatePluginRouteRequest`, or the MCP server's token
+ * scope and permission check) let the call through — both enforce the same
+ * `plugins:manage` / role-50 threshold `authorize` checks again below. A
+ * call either of those two fronts denies never reaches here, and the host
+ * records that denial itself (its own `audit_logs` for a genuine
+ * MCP-protocol call; nowhere, for the admin JSON route). The `"unknown"`
+ * actor fallback below is real defence in depth, not a guarantee that every
+ * denied call ends up in this table. See "What is recorded" in
+ * docs/MEMBERSHIPS_0_7_MCP.md.
+ */
+async function recordMcpAudit<C extends MembershipMcpContext>(
+	ctx: C,
+	repositories: EmCashRepositories,
+	tool: string,
+	actorId: string,
+	inputDigest: string,
+	outcome: string,
+	now: Date,
+): Promise<void> {
+	try {
+		await repositories.mcpAudit.record({
+			tool,
+			actorId,
+			outcome,
+			inputDigest,
+			at: now.toISOString(),
+			expiresAt: new Date(now.getTime() + MCP_AUDIT_RETENTION_DAYS * DAY_MS).toISOString(),
+		});
+	} catch (error) {
+		ctx.log?.error("EmDash Memberships could not record an MCP audit entry.", {
+			tool,
+			error: error instanceof Error ? error.message : String(error),
+		});
+		try {
+			await ctx.kv.set(MCP_AUDIT_FAILURE_KV_KEY, { tool, at: now.toISOString() });
+		} catch {
+			// Best-effort surfacing too. Either way the tool call's own
+			// result, computed before this ran, is unaffected.
+		}
+	}
+}
+
 function privateRoute<C extends MembershipMcpContext, T>(
+	tool: string,
 	input: z.ZodType<T>,
-	authorize: Dependencies<C>["authorize"],
+	deps: Pick<Dependencies<C>, "authorize" | "repositories">,
 	handler: (context: C, input: T, actor: string) => Promise<unknown>,
 ) {
 	return definePluginRoute({
@@ -165,8 +241,19 @@ function privateRoute<C extends MembershipMcpContext, T>(
 		input,
 		handler: async (context) => {
 			const ctx = context as unknown as C;
-			const actor = authorize(ctx);
-			return handler(ctx, input.parse(context.input), actor);
+			const now = new Date();
+			const digest = await sha256Hex(JSON.stringify(context.input ?? null));
+			const repositories = deps.repositories(ctx);
+			try {
+				const actor = deps.authorize(ctx);
+				const result = await handler(ctx, input.parse(context.input), actor);
+				await recordMcpAudit(ctx, repositories, tool, actor, digest, "ok", now);
+				return result;
+			} catch (error) {
+				const outcome = error instanceof PluginRouteError ? error.code : "error";
+				await recordMcpAudit(ctx, repositories, tool, ctx.user?.id ?? "unknown", digest, outcome, now);
+				throw error;
+			}
 		},
 	});
 }
@@ -319,18 +406,19 @@ async function simulatedAccess<C extends MembershipMcpContext>(
 /** Register these private JSON POST routes through the host's consent and token-scoped MCP tools. */
 export function membershipMcpRoutes<C extends MembershipMcpContext>(deps: Dependencies<C>) {
 	const route = <T>(
+		tool: string,
 		input: z.ZodType<T>,
 		handler: (ctx: C, input: T, actor: string) => Promise<unknown>,
-	) => privateRoute(input, deps.authorize, handler);
+	) => privateRoute(tool, input, deps, handler);
 	return {
-		"mcp/stats": route(empty, async (ctx) =>
+		"mcp/stats": route("members_stats", empty, async (ctx) =>
 			memberStats(deps.repositories(ctx), await deps.config(ctx)),
 		),
-		"mcp/plans": route(empty, async (ctx) =>
+		"mcp/plans": route("members_plans", empty, async (ctx) =>
 			planCatalog(deps.repositories(ctx), await deps.config(ctx), ctx.kv),
 		),
-		"mcp/find": route(findInput, (ctx, input) => findMembers(deps, ctx, input)),
-		"mcp/member": route(memberInput, async (ctx, input) => {
+		"mcp/find": route("members_find", findInput, (ctx, input) => findMembers(deps, ctx, input)),
+		"mcp/member": route("members_get", memberInput, async (ctx, input) => {
 			const email = mailbox(input.email);
 			if (input.memberId && input.memberId !== (await sha256Hex(email)))
 				throw new PluginRouteError("NOT_FOUND", "Member ID does not match this address.", 404);
@@ -341,14 +429,29 @@ export function membershipMcpRoutes<C extends MembershipMcpContext>(deps: Depend
 			]);
 			return { history, foundingBadges: badgeRows(records) };
 		}),
-		"mcp/rules": route(page, (ctx, input) =>
+		"mcp/rules": route("members_rules", page, (ctx, input) =>
 			deps.lookup(ctx, { resource: "plans", q: "", ...input }),
 		),
-		"mcp/check-access": route(accessInput, (ctx, input) => simulatedAccess(deps, ctx, input)),
-		"mcp/events": route(eventInput, (ctx, input) =>
+		"mcp/check-access": route("members_check_access", accessInput, (ctx, input) => simulatedAccess(deps, ctx, input)),
+		"mcp/events": route("members_events", eventInput, (ctx, input) =>
 			deps.lookup(ctx, { resource: "events", q: "", ...input }),
 		),
-		"mcp/grant": route(grantInput, async (ctx, input, actor) => {
+		"mcp/requests": route("members_requests", page, async (ctx, input) => {
+			const requestsPage = await deps.repositories(ctx).membershipRequests.listPending(input.limit, input.cursor);
+			return {
+				items: requestsPage.items.map((item) => ({
+					id: item.id,
+					ruleId: item.ruleId,
+					scopeType: item.ruleScopeType,
+					scopeKey: item.ruleScopeKey,
+					email: item.emailKey,
+					answers: item.answers,
+					createdAt: item.createdAt,
+				})),
+				cursor: requestsPage.cursor ?? null,
+			};
+		}),
+		"mcp/grant": route("members_grant_pro", grantInput, async (ctx, input, actor) => {
 			const grant = await grantCompTime({
 				repositories: deps.repositories(ctx),
 				kv: ctx.kv,
@@ -363,5 +466,8 @@ export function membershipMcpRoutes<C extends MembershipMcpContext>(deps: Depend
 				status: grant.status,
 			};
 		}),
+		"mcp/expiring": route("members_expiring", expiringInput, async (ctx, input) =>
+			membersEndingSoon(deps.repositories(ctx), await deps.config(ctx), ctx.kv, input, new Date()),
+		),
 	};
 }

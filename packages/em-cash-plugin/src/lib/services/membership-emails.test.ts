@@ -17,6 +17,7 @@ import { parseMembershipEmailSettings } from "../membership-email-config.js";
 import { createTestConfig, createTestRepositories } from "../test-utils.js";
 import type { EmCashConfig, RuleRecord, SubscriptionRecord } from "../types.js";
 import { handleStripeWebhookEvent } from "./checkout.js";
+import { runLifecycleDeliveries } from "./lifecycle-delivery.js";
 import {
 	JOIN_EMAIL_WINDOW_MS,
 	membershipEmailOccurrences,
@@ -719,6 +720,21 @@ describe("membership emails never change access or fail a webhook (rule 4)", () 
 		expect(sent).toHaveLength(1);
 	});
 
+	it("sends the scheduled trial reminder in the reader's own locale", async () => {
+		const { repositories, config, runtime, sync, sent } = await setup({ EM_CASH_EMAILS: "*.*=off,member.trial_ending=on" });
+		await repositories.readers.recordPurchase({ email: MEMBER, stripeCustomerId: "cus_123", wallet: null, amountUsd: 0 });
+		await repositories.readers.recordLocale(MEMBER, "de");
+		const trial = snapshot({ status: "trialing", trialEndsAt: later(3).toISOString(), currentPeriodEnd: later(3).toISOString() });
+		stripeReturns(trial);
+		await sync();
+		await handleStripeWebhookEvent({
+			repositories, config, eventType: "customer.subscription.trial_will_end", sessionId: null,
+			eventObject: { id: trial.id }, resolveContent: async () => null, emails: runtime,
+		});
+		expect(sent).toHaveLength(1);
+		expect(sent[0]!.subject).toBe("Ihre Testphase bei Robin's Studio endet am 13 November 2026");
+	});
+
 	it("grants access and answers 'processed' when every send throws, and records the failure without the address", async () => {
 		const { repositories, config } = await setup();
 		const { runtime, warnings } = emailRuntime({ fail: () => true });
@@ -845,6 +861,57 @@ describe("membership emails: no provider, no send (rule 6)", () => {
 	});
 });
 
+describe("membership emails: the access-ending reminder ignores renewal grace (rule 7)", () => {
+	beforeEach(() => {
+		stripeSubscriptionsMock.retrieveStripeSubscription.mockReset();
+	});
+
+	/**
+	 * Regression for the real webhook path: a subscription scheduled to
+	 * cancel at period end will never renew, so the reminder it schedules
+	 * must be keyed to the real period end, never to the renewal-retry
+	 * grace `entitlementStateFor` adds on top of it for a subscription
+	 * still trying to renew (decision 9). The site's default grace
+	 * (`subscriptionGraceDays`) is nonzero here on purpose, the same as an
+	 * upgrading site: with the old, buggy computation the reminder's due
+	 * date and the date it quotes would both land `subscriptionGraceDays`
+	 * late, right on (or after) the real last day of access.
+	 */
+	it("schedules accessEndingDays before the real period end, not the grace-inflated expiry, through a live webhook sync", async () => {
+		const { repositories, config, sync } = await setup({ EM_CASH_EMAILS: "member.access_ending=on" });
+		expect(config.subscriptionGraceDays).toBeGreaterThan(0);
+		expect(config.accessEndingDays).toBeGreaterThan(0);
+		stripeReturns(snapshot());
+		await sync(); // the member joins
+		stripeReturns(snapshot({ cancelAtPeriodEnd: true }));
+		await sync(); // the member schedules a cancellation, still live until the period ends
+
+		const jobs = (await repositories.lifecycleJobs.query({ where: { kind: "member.access_ending" } })).items;
+		expect(jobs).toHaveLength(1);
+		const job = jobs[0]!.data;
+		expect(job.source).toMatchObject({ type: "subscription", date: PERIOD_ONE_END });
+		expect(job.dueAt).toBe(new Date(Date.parse(PERIOD_ONE_END) - config.accessEndingDays * DAY_IN_MS).toISOString());
+		// The buggy computation would instead land the reminder right on the real last day.
+		expect(job.dueAt).not.toBe(PERIOD_ONE_END);
+	});
+
+	it("sends with the real period end as its {{date}}, not the renewal-grace date", async () => {
+		const { repositories, config, sync, runtime, sent } = await setup({ EM_CASH_EMAILS: "member.access_ending=on" });
+		stripeReturns(snapshot());
+		await sync();
+		stripeReturns(snapshot({ cancelAtPeriodEnd: true }));
+		await sync();
+		sent.length = 0;
+
+		const due = new Date(Date.parse(PERIOD_ONE_END) - config.accessEndingDays * DAY_IN_MS);
+		await runLifecycleDeliveries({ repositories, config, runtime, now: due });
+
+		expect(sent).toHaveLength(1);
+		expect(sent[0]!.subject).toContain("ends on 10 December 2026");
+		expect(sent[0]!.text).toContain("10 December 2026");
+	});
+});
+
 describe("membership email content", () => {
 	beforeEach(() => {
 		stripeSubscriptionsMock.retrieveStripeSubscription.mockReset();
@@ -886,6 +953,34 @@ describe("membership email content", () => {
 		expect(owner.text).toContain(`Email: ${MEMBER}`);
 		expect(owner.text).toContain("Joined on: 10 November 2026");
 		expect(owner.text).not.toContain("Start here");
+	});
+
+	it("renders the member's email in the locale they last signed in with, and the owner's in the site default", async () => {
+		const { repositories, sync, sent } = await setup();
+		await repositories.readers.recordPurchase({ email: MEMBER, stripeCustomerId: "cus_123", wallet: null, amountUsd: 0 });
+		await repositories.readers.recordLocale(MEMBER, "fr");
+		stripeReturns(snapshot());
+		await sync();
+
+		const welcome = sent.find((message) => message.to === MEMBER)!;
+		expect(welcome.subject).toBe("Bienvenue sur Robin's Studio");
+		expect(welcome.text).toContain("Bonjour,");
+		expect(welcome.text).toContain("Prix: £0.30 a month");
+
+		const owner = sent.find((message) => message.to === OWNERS[0])!;
+		expect(owner.subject).toBe(`New member on Robin's Studio: ${MEMBER}`);
+		expect(owner.text).toContain("Name: Ada Reader");
+	});
+
+	it("falls back to English for a reader whose stored locale is not one EmDash Memberships ships", async () => {
+		const { repositories, sync, sent } = await setup();
+		await repositories.readers.recordPurchase({ email: MEMBER, stripeCustomerId: "cus_123", wallet: null, amountUsd: 0 });
+		await repositories.readers.recordLocale(MEMBER, "pt");
+		stripeReturns(snapshot());
+		await sync();
+
+		const welcome = sent.find((message) => message.to === MEMBER)!;
+		expect(welcome.subject).toBe("Welcome to Robin's Studio");
 	});
 
 	it("escapes Stripe's values in the HTML and keeps them to one line in the subject", async () => {

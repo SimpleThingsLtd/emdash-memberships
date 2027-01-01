@@ -2,7 +2,12 @@
 import {
 	buildCheckoutRequest,
 	buildPaywallCopy,
-	formatMoney,
+	formatReaderDateTime,
+	formatReaderMoney,
+	interpolate,
+	readerDefaultLocale,
+	readerMessages,
+	resolveReaderLocale,
 	type MembershipPlan,
 	type PaywallDetails,
 } from "../dist/site.js";
@@ -40,13 +45,27 @@ interface Props {
 	checkoutFormPath?: string;
 	/** Label above the heading. Pass "" to hide it. Default "Protected by EmDash Memberships". */
 	eyebrow?: string;
+	/**
+	 * Overrides the reader's locale. Without it, the request's own
+	 * EmDash/Astro i18n locale is used when the site has i18n configured
+	 * (`Astro.currentLocale`), else the site's default (EM_CASH_READER_LOCALE).
+	 */
+	locale?: string;
 }
 
-const { locator, paywall, checkoutState = null, signInPath = "/account", checkoutFormPath = "/membership/checkout", eyebrow } = Astro.props;
+const { locator, paywall, checkoutState = null, signInPath = "/account", checkoutFormPath = "/membership/checkout", eyebrow, locale: localeOverride } = Astro.props;
+
+const locale = resolveReaderLocale({
+	override: localeOverride,
+	astroLocale: Astro.currentLocale,
+	siteDefaultLocale: readerDefaultLocale(),
+});
+const t = readerMessages(locale).paywall;
+const shared = readerMessages(locale).shared;
 
 const paywallId = `em-cash-paywall-${paywall.contentId.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "")}`;
 const checkoutPayload = JSON.stringify(buildCheckoutRequest(locator));
-const priceLabel = formatMoney(paywall.priceUsd, paywall.currency);
+const priceLabel = formatReaderMoney(paywall.priceUsd, paywall.currency, locale);
 const oneTime = paywall.oneTimeOffer;
 const availability = oneTime?.availability;
 const isMembership = paywall.model === "subscription";
@@ -59,7 +78,7 @@ const offersPlans = plans.length > 1 || (plans.length === 1 && paywall.offers.le
 const membershipOffers = paywall.offers.map((offer) => ({
 	interval: offer.interval,
 	availability: plans[0]?.offers.find(item => item.interval === offer.interval)?.availability,
-	label: `Subscribe for ${formatMoney(offer.priceUsd, paywall.currency)} a ${offer.interval}`,
+	label: interpolate(t.subscribeFor, { price: formatReaderMoney(offer.priceUsd, paywall.currency, locale), interval: offer.interval }),
 }));
 const copy = buildPaywallCopy({
 	model: paywall.model,
@@ -72,25 +91,29 @@ const copy = buildPaywallCopy({
 	trialDays: paywall.trialDays,
 	dripDays: paywall.dripDays,
 	eyebrow,
+	locale,
 });
 // Someone who already bought this signs in to read it. They come back to this page.
 const signInHref = `${signInPath}?from=${encodeURIComponent(Astro.url.pathname)}`;
 const membershipHref = `/membership?from=${encodeURIComponent(Astro.url.pathname)}`;
 // The entry is the page this paywall is on.
 const x402ProbeCommand = `curl -i -H 'Accept: application/json' '${new URL(Astro.url.pathname, Astro.url.origin)}'`;
+// PAYMENT-REQUIRED and PAYMENT-SIGNATURE are protocol header names and stay
+// literal in every locale; split on them so they still render as <code>.
+const x402ExplainerParts = t.x402Explainer.split(/(PAYMENT-REQUIRED|PAYMENT-SIGNATURE)/);
 ---
 
 {paywall.requirement ? (
 	<aside class="em-cash-paywall">
-		<h2 class="em-cash-paywall__title">{paywall.requirement.kind === "signed_in" ? "Sign in to keep reading" : "Membership access required"}</h2>
+		<h2 class="em-cash-paywall__title">{paywall.requirement.kind === "signed_in" ? t.signInRequiredTitle : t.membershipRequiredTitle}</h2>
 		<p class="em-cash-paywall__summary">
-			{paywall.requirement.kind === "signed_in" ? "A free verified account opens this article."
-				: paywall.refusalReason === "drip" ? `This article opens after ${paywall.dripDays} days with “${paywall.requirement.name}” access.`
-				: `This article requires “${paywall.requirement.name}” access.`}
+			{paywall.requirement.kind === "signed_in" ? t.signInRequiredSummary
+				: paywall.refusalReason === "drip" ? interpolate(t.dripRequirementSummary, { days: paywall.dripDays ?? 0, name: paywall.requirement.name })
+				: interpolate(t.membershipRequirementSummary, { name: paywall.requirement.name })}
 		</p>
 		<p class="em-cash-paywall__signin">
-			{paywall.refusalReason === "sign_in_required" && <a href={signInHref}>Sign in or create a free account</a>}
-			{paywall.requirement.kind === "capability" && <a href={membershipHref}>View memberships</a>}
+			{paywall.refusalReason === "sign_in_required" && <a href={signInHref}>{t.signInOrCreateAccount}</a>}
+			{paywall.requirement.kind === "capability" && <a href={membershipHref}>{t.viewMemberships}</a>}
 		</p>
 	</aside>
 ) : <aside
@@ -105,18 +128,17 @@ const x402ProbeCommand = `curl -i -H 'Accept: application/json' '${new URL(Astro
 	{
 		checkoutState === "cancelled" && (
 			<p class="em-cash-paywall__notice">
-				Stripe checkout was cancelled. Your preview is still here when you are
-				ready.
+				{t.checkoutCancelledNotice}
 			</p>
 		)
 	}
 
-	{availability && <p class="em-cash-paywall__meta">{availability.ended ? "This card offer has ended." : <>
-		{availability.remaining != null && `${availability.remaining} places available. `}
-		{availability.endsAt && <>Checkout closes <time datetime={availability.endsAt}>{new Date(availability.endsAt).toUTCString()}</time>.</>}
+	{availability && <p class="em-cash-paywall__meta">{availability.ended ? t.cardOfferEnded : <>
+		{availability.remaining != null && `${interpolate(shared.placesAvailable, { count: availability.remaining })}. `}
+		{availability.endsAt && <>{t.checkoutClosesPrefix}<time datetime={availability.endsAt}>{formatReaderDateTime(availability.endsAt, locale)}</time>.</>}
 	</>}</p>}
 	<form method="post" action={checkoutFormPath} class="em-cash-paywall__actions">
-		{(oneTime?.promotionCodes || (!offersPlans && plans[0]?.promotionCodes)) && <label>Promotion code (optional) <input name="promotionCode" maxlength="48" autocomplete="off" /></label>}
+		{(oneTime?.promotionCodes || (!offersPlans && plans[0]?.promotionCodes)) && <label>{shared.promotionCodeLabel} <input name="promotionCode" maxlength="48" autocomplete="off" /></label>}
 		{
 			offerX402 && (
 				<button
@@ -125,7 +147,7 @@ const x402ProbeCommand = `curl -i -H 'Accept: application/json' '${new URL(Astro
 					data-em-cash-crypto
 					aria-expanded="false"
 				>
-					Pay with crypto
+					{t.payWithCrypto}
 				</button>
 			)
 		}
@@ -137,7 +159,7 @@ const x402ProbeCommand = `curl -i -H 'Accept: application/json' '${new URL(Astro
 					class="em-cash-paywall__button em-cash-paywall__button--primary em-cash-button em-cash-button--primary"
 					data-em-cash-card
 				>
-					Pay by card
+					{t.payByCard}
 				</button>
 			)
 		}
@@ -160,7 +182,7 @@ const x402ProbeCommand = `curl -i -H 'Accept: application/json' '${new URL(Astro
 						data-em-cash-interval={offer.interval}
 					>
 						{offer.label}
-						{offer.availability?.ended ? " · offer ended" : offer.availability?.remaining != null ? ` · ${offer.availability.remaining} places available` : ""}
+						{offer.availability?.ended ? ` · ${shared.offerEnded}` : offer.availability?.remaining != null ? ` · ${interpolate(shared.placesAvailable, { count: offer.availability.remaining })}` : ""}
 					</button>
 				))
 		}
@@ -176,6 +198,7 @@ const x402ProbeCommand = `curl -i -H 'Accept: application/json' '${new URL(Astro
 				showSignIn={false}
 				signInPath={signInPath}
 				checkoutFormPath={checkoutFormPath}
+				locale={locale}
 			/>
 		)
 	}
@@ -183,27 +206,24 @@ const x402ProbeCommand = `curl -i -H 'Accept: application/json' '${new URL(Astro
 	{
 		!paywall.stripeEnabled && !offersPlans && (
 			<p class="em-cash-paywall__meta">
-				Card checkout is disabled until Stripe env vars are configured.
+				{t.cardCheckoutDisabled}
 			</p>
 		)
 	}
 
 	<p class="em-cash-paywall__status" data-em-cash-status></p>
-	{(isMembership || oneTime?.promotionCodes) && <EmCashPurchaseVerification returnPath={Astro.url.pathname} />}
-	<p data-em-cash-management hidden><a href={signInPath}>Manage your membership or recover access</a></p>
+	{(isMembership || oneTime?.promotionCodes) && <EmCashPurchaseVerification returnPath={Astro.url.pathname} locale={locale} />}
+	<p data-em-cash-management hidden><a href={signInPath}>{shared.manageOrRecover}</a></p>
 
 	<p class="em-cash-paywall__signin">
-		Already bought this? <a href={signInHref}>Sign in</a>
+		{shared.alreadyBoughtQuestion} <a href={signInHref}>{shared.signIn}</a>
 	</p>
 
 	{
 		offerX402 && (
 			<div class="em-cash-paywall__panel" data-em-cash-crypto-panel hidden>
 				<p class="em-cash-paywall__meta">
-					x402 is a programmatic payment flow. Probe this post first to receive
-					HTTP 402 plus a <code>PAYMENT-REQUIRED</code> header, then replay the
-					request with an x402-aware client or a <code>PAYMENT-SIGNATURE</code>
-					header.
+					{x402ExplainerParts.map((part) => (part === "PAYMENT-REQUIRED" || part === "PAYMENT-SIGNATURE") ? <code>{part}</code> : part)}
 				</p>
 				<pre class="em-cash-paywall__code"><code>{x402ProbeCommand}</code></pre>
 			</div>
@@ -211,7 +231,7 @@ const x402ProbeCommand = `curl -i -H 'Accept: application/json' '${new URL(Astro
 	}
 </aside>}
 
-<script is:inline define:vars={{ paywallId }}>
+<script is:inline define:vars={{ paywallId, creatingCheckout: shared.creatingCheckout, unableToStartCheckout: shared.unableToStartCheckout, unableToStartStripeCheckout: shared.unableToStartStripeCheckout }}>
 	const root = document.getElementById(paywallId);
 	if (root) {
 		const status = root.querySelector("[data-em-cash-status]");
@@ -232,7 +252,7 @@ const x402ProbeCommand = `curl -i -H 'Accept: application/json' '${new URL(Astro
 			cardButtons.forEach((cardButton) => cardButton.addEventListener("click", async (event) => {
 				event.preventDefault();
 				cardButton.disabled = true;
-				status.textContent = "Creating Stripe Checkout...";
+				status.textContent = creatingCheckout;
 				try {
 					// A membership button names its billing interval. The server
 					// looks the price up from the rule; none is sent from here.
@@ -255,13 +275,13 @@ const x402ProbeCommand = `curl -i -H 'Accept: application/json' '${new URL(Astro
 					}
 					if (data?.managementUrl) root.querySelector("[data-em-cash-management]").hidden = false;
 					if (!response.ok || !data?.enabled || !data?.redirectUrl) {
-						throw new Error(data?.error ?? payload?.error?.message ?? "Unable to start checkout");
+						throw new Error(data?.error ?? payload?.error?.message ?? unableToStartCheckout);
 					}
 
 					window.location.href = data.redirectUrl;
 				} catch (error) {
 					status.textContent =
-						error instanceof Error ? error.message : "Unable to start Stripe checkout";
+						error instanceof Error ? error.message : unableToStartStripeCheckout;
 				} finally {
 					cardButton.disabled = false;
 				}

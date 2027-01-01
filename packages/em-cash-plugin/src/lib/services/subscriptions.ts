@@ -731,7 +731,8 @@ async function runSubscriptionSync(
 			} catch { input.emails.log?.warn("A team seat-change notice could not be queued."); }
 		}
 
-		if (input.emails && input.source === "webhook" && !importedEntitlementCreated && (input.trialEnding || record.status === "canceled")) {
+		if (input.emails && input.source === "webhook" && !importedEntitlementCreated &&
+			(input.trialEnding || record.status === "canceled" || record.cancelAtPeriodEnd)) {
 			await queueSubscriptionLifecycle({
 				repositories, config, runtime: input.emails, record, snapshot, now,
 				trialEnding: input.trialEnding === true,

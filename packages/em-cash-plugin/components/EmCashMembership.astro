@@ -1,4 +1,6 @@
 ---
+import { readerDefaultLocale, readerMessages, resolveReaderLocale } from "../dist/site.js";
+
 /**
  * Shown for an owned billing record, including one without content access. The button
  * opens Stripe's billing portal, where they can change their card or cancel.
@@ -22,15 +24,36 @@ interface Props {
 	label?: string;
 	/** The line beside the button. */
 	text?: string;
+	/**
+	 * Renders a "Leave" button instead of a billing-portal one. Pass this
+	 * for a free plan the reader joined themselves
+	 * (`membership.canLeave` from `getMembershipStatus`); `ruleId` is then
+	 * required and the button posts `{ action: "leave", ruleId }` to the
+	 * `free-plan` route.
+	 */
+	canLeave?: boolean;
+	/** Overrides the reader's locale. See `EmCashPaywall`'s `locale` prop. */
+	locale?: string;
 }
 
 const {
 	returnPath,
 	ruleId,
 	membershipKey,
-	label = "Manage membership",
-	text = "You are reading this as a member.",
+	canLeave = false,
+	label,
+	text,
+	locale: localeOverride,
 } = Astro.props;
+
+const locale = resolveReaderLocale({
+	override: localeOverride,
+	astroLocale: Astro.currentLocale,
+	siteDefaultLocale: readerDefaultLocale(),
+});
+const t = readerMessages(locale).membership;
+const resolvedLabel = label ?? (canLeave ? t.leaveThisPlan : t.manageMembership);
+const resolvedText = text ?? (canLeave ? t.joinedThisFreePlan : t.readingAsMember);
 ---
 
 <aside
@@ -39,19 +62,29 @@ const {
 	data-return-path={returnPath}
 	data-rule-id={ruleId}
 	data-membership-key={membershipKey}
+	data-can-leave={canLeave ? "true" : undefined}
 >
-	<p class="em-cash-membership__text">{text}</p>
+	<p class="em-cash-membership__text">{resolvedText}</p>
 	<button
 		type="button"
 		class="em-cash-membership__button em-cash-button em-cash-button--secondary"
 		data-em-cash-portal
 	>
-		{label}
+		{resolvedLabel}
 	</button>
 	<p class="em-cash-membership__status" data-em-cash-portal-status role="status"></p>
 </aside>
 
-<script is:inline>
+<script
+	is:inline
+	define:vars={{
+		openingPortal: t.openingPortal,
+		unableToOpenPortal: t.unableToOpenPortal,
+		confirmLeavePlan: t.confirmLeavePlan,
+		leavingPlan: t.leavingPlan,
+		unableToLeavePlan: t.unableToLeavePlan,
+	}}
+>
 	document.querySelectorAll("[data-em-cash-membership]").forEach((root) => {
 		// This script is repeated for every use of the component on a page.
 		// Each button is wired once, so a press sends one request.
@@ -61,8 +94,33 @@ const {
 		const status = root.querySelector("[data-em-cash-portal-status]");
 		if (!button || !status) return;
 
+		if (root.getAttribute("data-can-leave") === "true") {
+			button.addEventListener("click", async () => {
+				if (!window.confirm(confirmLeavePlan)) return;
+				status.textContent = leavingPlan;
+				button.disabled = true;
+				try {
+					const response = await fetch("/_emdash/api/plugins/em-cash/free-plan", {
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify({ action: "leave", ruleId: root.getAttribute("data-rule-id") }),
+					});
+					const payload = await response.json();
+					const data = payload?.data;
+					if (!response.ok || data?.ok === false) {
+						throw new Error(data?.error ?? payload?.error?.message ?? unableToLeavePlan);
+					}
+					root.remove();
+				} catch (error) {
+					button.disabled = false;
+					status.textContent = error instanceof Error ? error.message : unableToLeavePlan;
+				}
+			});
+			return;
+		}
+
 		button.addEventListener("click", async () => {
-			status.textContent = "Opening the billing portal...";
+			status.textContent = openingPortal;
 			try {
 				const ruleId = root.getAttribute("data-rule-id");
 				const membershipKey = root.getAttribute("data-membership-key");
@@ -79,13 +137,13 @@ const {
 				const data = payload?.data;
 				if (!response.ok || !data?.url) {
 					throw new Error(
-						data?.error ?? payload?.error?.message ?? "Unable to open the billing portal",
+						data?.error ?? payload?.error?.message ?? unableToOpenPortal,
 					);
 				}
 				window.location.href = data.url;
 			} catch (error) {
 				status.textContent =
-					error instanceof Error ? error.message : "Unable to open the billing portal";
+					error instanceof Error ? error.message : unableToOpenPortal;
 			}
 		});
 	});

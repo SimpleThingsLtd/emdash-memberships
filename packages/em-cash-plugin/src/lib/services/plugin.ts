@@ -32,11 +32,13 @@ import { parse as parseCookie } from "cookie";
 import { z } from "zod";
 
 import { getEmCashConfig, type EmCashOptions } from "../config.js";
+import { MAX_TEASER_BLOCKS } from "../access-rules.js";
 import { assignedTaxonomyTerms } from "../protection-terms.js";
 import { taxonomyProtectionPage } from "./taxonomy-protection.js";
 import { entryIdsForSlug, protectedTermSlugs } from "./taxonomy-entries.js";
 import { createRepositories } from "../repositories/index.js";
 import type { ImportChunkRecord } from "../repositories/imports.js";
+import type { McpAuditRecord } from "../repositories/mcp-audit.js";
 import type {
 	AccessRouteInput,
 	AccessRouteOutput,
@@ -48,6 +50,8 @@ import type {
 	ContentLocator,
 	EditorAccessStatusRouteOutput,
 	EntitlementRecord,
+	MembershipRequestRecord,
+	MembershipRequestOutput,
 	MembershipRouteOutput,
 	PlansRouteOutput,
 	PortalRouteInput,
@@ -85,6 +89,8 @@ import { verifiedMailboxSignIn, withConcurrentMemberWrite, withMemberWrite } fro
 import { memberToolRoutes, operatorLookupPage, scheduleDelivery } from "../member-tools/routes.js";
 import { accountHistory } from "../member-tools/operator.js";
 import { membershipMcpRoutes, membershipMcpTools } from "./membership-mcp.js";
+import { expiringAdminPage } from "./expiring-admin.js";
+import { pruneMcpAuditLog } from "./mcp-audit-retention.js";
 import { deliverAllMemberEvents, MEMBER_DELIVERY_TASK } from "../member-tools/delivery.js";
 import { requireAdministrator } from "../member-tools/context.js";
 import type { GrantBatch } from "../member-tools/bulk-grants.js";
@@ -129,9 +135,14 @@ import type { LifecycleJob } from "../repositories/lifecycle-delivery.js";
 import type { MembershipEmailRuntime } from "./membership-emails.js";
 import { openBillingPortal } from "./subscriptions.js";
 import { completeSignIn, requestSignInLink, signOut } from "./sign-in.js";
+import { freePlansAdminPage, joinFreePlan, leaveFreePlan } from "./free-plans.js";
+import { applyForPlan, membershipRequestsAdminPage } from "./membership-requests.js";
+import { signOutOtherSessions } from "./signout-others.js";
+import { requestUsesSecureTransport } from "../http-origin.js";
 
 export const emCashAdminPages: PluginAdminPage[] = [
 	{ path: "/gifts", label: "Gifts and founding memberships", icon: "gift" },
+	{ path: "/free-plans", label: "Free plans", icon: "users" },
 	{ path: "/status", label: "EmDash Memberships", icon: "credit-card" },
 	{ path: "/offers", label: "Coupons and limited offers", icon: "tag" },
 	{ path: "/downloads", label: "Private downloads", icon: "download" },
@@ -142,6 +153,8 @@ export const emCashAdminPages: PluginAdminPage[] = [
 	{ path: "/business", label: "Business", icon: "chart-line-up" },
 	{ path: "/members", label: "Members", icon: "users" },
 	{ path: "/members/grants", label: "Individual grants", icon: "users" },
+	{ path: "/members/requests", label: "Plan requests", icon: "users" },
+	{ path: "/members/expiring", label: "Ending soon", icon: "clock" },
 	{ path: "/connections", label: "Connections", icon: "link" },
 	{ path: "/emails", label: "Membership emails", icon: "mail" },
 	{ path: "/stripe-setup", label: "Stripe setup", icon: "credit-card" },
@@ -200,6 +213,18 @@ export const emCashStorage = {
 	import_chunks: {
 		indexes: ["jobId"],
 	},
+	// Plans on request: one row per reader and plan, found by its
+	// deterministic ID. The indexes serve the reader's own pending list, the
+	// checkout gate's live-approval lookup, and the admin queue.
+	membership_requests: {
+		indexes: ["ruleId", "emailKey", "status", "createdAt"],
+	},
+	// Native MCP tool call audit records. Retention is bounded by `expiresAt`
+	// (see MCP_AUDIT_RETENTION_DAYS in membership-mcp.ts); `tool` and
+	// `actorId` back the "Recent MCP calls" admin panel.
+	mcp_audit_log: {
+		indexes: ["at", "tool", "actorId", "expiresAt"],
+	},
 } satisfies PluginStorageConfig;
 
 type EmCashStorageConfig = typeof emCashStorage;
@@ -219,6 +244,8 @@ export type EmCashStorageCollections = {
 	analytics_events: StorageCollection<AnalyticsEventRecord>;
 	subscriptions: StorageCollection<SubscriptionRecord>;
 	import_chunks: StorageCollection<ImportChunkRecord>;
+	membership_requests: StorageCollection<MembershipRequestRecord>;
+	mcp_audit_log: StorageCollection<McpAuditRecord>;
 };
 type EmCashPluginContext = PluginContext<EmCashStorageConfig> & {
 	storage: EmCashStorageCollections;
@@ -289,6 +316,24 @@ export const checkoutInputSchema = z.union([
 	}),
 ]);
 
+/*
+ * Plans on request: a verified reader applies for a plan that needs
+ * approval, optionally answering the site's profile questions.
+ */
+export const membershipRequestInputSchema = z.object({
+	action: z.literal("apply"),
+	ruleId: z.string().regex(RULE_ID_PATTERN),
+	answers: z
+		.record(z.string().max(40), z.union([z.string().max(1500), z.boolean(), z.array(z.string().max(100)).max(30)]))
+		.optional(),
+});
+
+/** Joinable free plans: a verified reader joins in one click, or leaves one they joined. */
+export const freePlanInputSchema = z.discriminatedUnion("action", [
+	z.object({ action: z.literal("join"), ruleId: z.string().regex(RULE_ID_PATTERN) }),
+	z.object({ action: z.literal("leave"), ruleId: z.string().regex(RULE_ID_PATTERN) }),
+]);
+
 export const portalInputSchema = z.object({
 	returnPath: z.string().max(2048).optional(),
 	ruleId: z.string().regex(RULE_ID_PATTERN).optional(),
@@ -336,6 +381,9 @@ export const signInInputSchema = z.discriminatedUnion("action", [
 	z.object({
 		action: z.literal("signout"),
 	}),
+	z.object({
+		action: z.literal("signout-others"),
+	}),
 ]);
 
 const adminInputSchema = z.object({
@@ -363,6 +411,16 @@ const editorProtectionInputSchema = z.object({
 		planId: z.string().regex(RULE_ID_PATTERN).nullable(),
 		expectedPlanId: z.string().min(1).max(128).nullable().optional(),
 	}).optional(),
+	// The Membership protection field's quick choice: always free, any
+	// signed-in reader, or a plan, plus the teaser length in paragraphs.
+	quickProtect: z.object({
+		access: z.enum(["free", "signed_in", "plan", "none"]),
+		planId: z.string().regex(RULE_ID_PATTERN).optional(),
+		previewBlocks: z.number().int().min(0).max(MAX_TEASER_BLOCKS).nullable().optional(),
+		expectedAccess: z.enum(["free", "signed_in", "plan", "none"]).optional(),
+		expectedPlanId: z.string().nullable().optional(),
+		expectedPreviewBlocks: z.number().int().nullable().optional(),
+	}).optional(),
 });
 
 const distributionInputSchema = z.object({
@@ -378,7 +436,7 @@ async function editorProtectionRouteHandler(
 	if (ctx.user?.role !== 40 && ctx.user?.role !== 50) {
 		throw new PluginRouteError("FORBIDDEN", "Only editors or administrators can manage protection.", 403);
 	}
-	const { collection, entryId, protect } = ctx.input;
+	const { collection, entryId, protect, quickProtect } = ctx.input;
 	const item = await ctx.content?.get(collection, entryId);
 	if (!item || item.status !== "published" || !item.slug) {
 		throw new PluginRouteError("NOT_FOUND", "Publish this entry before managing reader access.", 404);
@@ -389,10 +447,11 @@ async function editorProtectionRouteHandler(
 		title: typeof item.data.title === "string" ? item.data.title : slug,
 		terms: await assignedTerms(ctx, collection, entryId),
 		url: await resolveEntryUrl(ctx, { collection, entryId, slug }, ctx.request),
+		translationGroup: item.translationGroup,
 	};
 	return editorProtection({
 		repositories: repositoriesFromContext(ctx), config: await effectiveStripeConfig(ctx.kv, getEmCashConfig()),
-		request: ctx.request, entry, protect,
+		request: ctx.request, entry, protect, quickProtect,
 		readFields: publishedFieldReader(ctx.schema, collection, item),
 		body: Array.isArray(item.data.content) ? item.data.content as PortableTextBlock[] : [],
 	});
@@ -411,7 +470,8 @@ async function distributionRouteHandler(
 			if (ids.length !== 1) { protectedSlugs.push(slug); continue; }
 			const entryId = ids[0];
 			const entry = await resolvePublishedCheckoutContent(ctx, { collection, entryId, slug }, ctx.request);
-			if (!entry || (await repositories.rules.resolveScopeForContent(collection, entry.contentId, entry.terms, entry.url)).length) {
+			if (!entry || (await repositories.rules.resolveScopeForContent(collection, entry.contentId, entry.terms, entry.url,
+				{ entryId, translationGroup: entry.translationGroup })).length) {
 				protectedSlugs.push(slug);
 			}
 		}
@@ -445,9 +505,11 @@ function repositoriesFromContext(ctx: {
 			analytics_events: ctx.storage.analytics_events,
 			subscriptions: ctx.storage.subscriptions,
 			import_chunks: ctx.storage.import_chunks,
+			membership_requests: ctx.storage.membership_requests,
 			member_events: ctx.storage.member_events,
 			member_event_deliveries: ctx.storage.member_event_deliveries,
 			member_plan_state: ctx.storage.member_plan_state,
+			mcp_audit_log: ctx.storage.mcp_audit_log,
 		},
 		kv: ctx.kv,
 	});
@@ -533,6 +595,7 @@ export async function resolvePublishedCheckoutContent(
 		readFields: publishedFieldReader(ctx.schema, locator.collection, item),
 		terms: await assignedTerms(ctx, locator.collection, locator.entryId),
 		url: await resolveEntryUrl(ctx, locator, request),
+		translationGroup: item.translationGroup,
 	};
 }
 
@@ -586,7 +649,17 @@ function membershipEmailRuntime(
  * Checkout returns have their own, so neither can use up the other's
  * allowance.
  */
-type RateLimitBucket = "gift" | "payment" | "checkout-return" | "signin" | "signin-complete" | "team" | "billing-change";
+type RateLimitBucket =
+	| "gift"
+	| "payment"
+	| "checkout-return"
+	| "signin"
+	| "signin-complete"
+	| "signout-others"
+	| "team"
+	| "billing-change"
+	| "plan-request"
+	| "free-plan";
 
 /**
  * Every route here that calls Stripe for an anonymous visitor allows ten
@@ -756,6 +829,15 @@ async function signInRouteHandler(
 			});
 		case "signout":
 			return signOut({ repositories, request: ctx.request });
+		case "signout-others":
+			await enforcePaymentRateLimit(ctx, "sign-out-others", "signout-others");
+			return signOutOtherSessions({
+				repositories,
+				kv: ctx.kv,
+				request: ctx.request,
+				secureCookies: requestUsesSecureTransport(ctx.request),
+				now: new Date(),
+			});
 	}
 }
 
@@ -770,15 +852,54 @@ async function plansRouteHandler(ctx: EmCashRouteContext<unknown>): Promise<Plan
 	};
 }
 
+/**
+ * Plans on request: a verified reader applies for a plan that needs
+ * approval. Rate limited like the other reader-facing POST routes; the
+ * response never says whether this reader already had an application.
+ */
+async function membershipRequestRouteHandler(
+	ctx: EmCashRouteContext<z.infer<typeof membershipRequestInputSchema>>,
+): Promise<MembershipRequestOutput> {
+	await enforcePaymentRateLimit(ctx, "plan application", "plan-request");
+	const { questions } = await readQuestions(ctx.kv);
+	return applyForPlan({
+		repositories: repositoriesFromContext(ctx),
+		request: ctx.request,
+		ruleId: ctx.input.ruleId,
+		answers: ctx.input.answers,
+		profileQuestions: questions,
+	});
+}
+
+/** Joinable free plans: one click to join, through the ordinary grant path; one click to leave. */
+async function freePlanRouteHandler(
+	ctx: EmCashRouteContext<z.infer<typeof freePlanInputSchema>>,
+): Promise<{ ok: boolean; message?: string; error?: string }> {
+	await enforcePaymentRateLimit(ctx, "free plan", "free-plan");
+	const repositories = repositoriesFromContext(ctx);
+	return ctx.input.action === "join"
+		? joinFreePlan({ repositories, request: ctx.request, ruleId: ctx.input.ruleId })
+		: leaveFreePlan({ repositories, request: ctx.request, ruleId: ctx.input.ruleId });
+}
+
 async function adminRouteHandler(
 	ctx: EmCashRouteContext<AdminInteraction>,
 ): Promise<BlockResponse> {
 	const config = await effectiveStripeConfig(ctx.kv, getEmCashConfig());
 	if (ctx.input.page?.startsWith("/members")) requireAdministrator(ctx);
+	if (ctx.input.page === "/members/expiring") return expiringAdminPage({ repositories: repositoriesFromContext(ctx), config, kv: ctx.kv }, ctx.input);
 	if (ctx.input.page === "/retention") return retentionAdminPage({ repositories: repositoriesFromContext(ctx), kv: ctx.kv, config, cron: ctx.cron, emails: membershipEmailRuntime(ctx) }, ctx, ctx.input);
 	if (ctx.input.page === "/emails") return lifecycleAdminPage(ctx, ctx.input, config, repositoriesFromContext(ctx).membershipEmails);
 	if (ctx.input.page === "/connections") return buildConnectionsPage(ctx, await withTurnstileSettings(config, ctx.settings));
 	const repositories = repositoriesFromContext(ctx);
+	if (ctx.input.page === "/members/requests") {
+		const actorId = requireAdministrator(ctx);
+		return membershipRequestsAdminPage({ repositories, config, emails: membershipEmailRuntime(ctx), ui: ctx.input, actorId });
+	}
+	if (ctx.input.page === "/free-plans") {
+		if (ctx.user?.role !== 50) throw new PluginRouteError("FORBIDDEN", "Only administrators can manage free plans.", 403);
+		return freePlansAdminPage(repositories, ctx.input);
+	}
 	if (ctx.input.page === "/offers") {
 		if (ctx.user?.role !== 50) throw new PluginRouteError("FORBIDDEN", "Only administrators can manage coupons and offers.", 403);
 		return offersPage(repositories, config, ctx.input);
@@ -945,6 +1066,7 @@ async function stripeWebhookRouteHandler(
 		resolveContent: (locator) =>
 			resolvePublishedCheckoutContent(ctx, locator, ctx.request),
 		emails: membershipEmailRuntime(ctx),
+		kv: ctx.kv,
 	});
 	const status =
 		result.status === "processed"
@@ -993,6 +1115,8 @@ async function editorStatusRouteHandler(
 		slug: ctx.input.slug,
 		title: ctx.input.title,
 		url: entryId ? await resolveEntryUrl(ctx, { collection, entryId, slug }, ctx.request) : undefined,
+		entryId,
+		translationGroup: item?.translationGroup,
 	});
 }
 
@@ -1048,6 +1172,7 @@ export function createEmCashNativePlugin(): PluginDefinition<EmCashStorageConfig
 						config, runtime: membershipEmailRuntime(ctx), limit: scheduledMailLimit(),
 					});
 					await pruneRegisterViews((ctx.storage as EmCashStorageCollections).member_register_pages);
+					await pruneMcpAuditLog(repositoriesFromContext(ctx as unknown as EmCashPluginContext).mcpAudit, ctx.kv);
 					return;
 				}
 				if (tasks.includes(GIFT_TASK)) {
@@ -1256,6 +1381,26 @@ export function createEmCashNativePlugin(): PluginDefinition<EmCashStorageConfig
 				public: true,
 				handler: async (ctx) =>
 					plansRouteHandler(ctx as unknown as EmCashRouteContext<unknown>),
+			},
+			// Plans on request. POST only, like `checkout`: a GET is exempt from
+			// EmDash's CSRF check and carries the reader's session cookie on a
+			// cross-site navigation, and this writes on the reader's behalf.
+			"membership-request": {
+				public: true,
+				methods: ["POST"],
+				handler: async (ctx) =>
+					membershipRequestRouteHandler(
+						ctx as unknown as EmCashRouteContext<z.infer<typeof membershipRequestInputSchema>>,
+					),
+				input: membershipRequestInputSchema,
+			},
+			// Joinable free plans. POST only, for the same reason as `membership-request`.
+			"free-plan": {
+				public: true,
+				methods: ["POST"],
+				handler: async (ctx) =>
+					freePlanRouteHandler(ctx as unknown as EmCashRouteContext<z.infer<typeof freePlanInputSchema>>),
+				input: freePlanInputSchema,
 			},
 			...memberToolRoutes(repositoriesFromContext),
 			...membershipMcpRoutes<EmCashRouteContext<unknown>>({

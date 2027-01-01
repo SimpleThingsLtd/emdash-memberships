@@ -1,0 +1,74 @@
+---
+import { getContentSeo, getEmDashEntry, getSeoMeta } from "emdash";
+import { safeJsonLdSerialize } from "emdash/page";
+import { PortableText } from "emdash/ui";
+import { articleAccessMarkup, getMembershipStatus, resolveProtectedPostRequest, selectPostResponseBlocks } from "@simplethingsltd/emdash-memberships/site";
+import EmCashPaywall from "@simplethingsltd/emdash-memberships/components/EmCashPaywall.astro";
+import FieldNotes from "../../layouts/FieldNotes.astro";
+import ClosedDemo from "../../components/ClosedDemo.astro";
+import { articlePreviewRequest, privateHeaders, setReaderCookies, storyPath } from "../../lib/reader";
+
+const slug = Astro.params.slug!;
+const { entry, isPreview, cacheHint } = await getEmDashEntry("posts", slug);
+Astro.cache.set(cacheHint);
+// Creating a rule can change who may read an existing post without publishing a new revision.
+Astro.cache.set(false);
+Astro.response.headers.set("Cache-Control", privateHeaders["Cache-Control"]);
+if (!entry) return new Response("Article not found", { status: 404, headers: privateHeaders });
+
+const { title, content = [], excerpt } = entry.data;
+const locator = { collection: "posts", entryId: entry.data.id, slug };
+const card = `/posts/${entry.id}` === storyPath ? "printRoom" : "journal";
+const gate = await resolveProtectedPostRequest({
+  request: articlePreviewRequest(Astro.request),
+  isPreview,
+  content: { ...locator, contentId: `posts/${slug}`, title, content, excerpt, url: Astro.url.href },
+  stripeSessionId: Astro.url.searchParams.get("session_id"),
+  checkoutMode: Astro.url.searchParams.get("em_cash_mode"),
+});
+setReaderCookies(Astro.cookies, gate.cookies);
+if (gate.redirectTo) return new Response(null, { status: 302, headers: { ...privateHeaders, Location: gate.redirectTo } });
+if (gate.response) return gate.response;
+for (const [name, value] of Object.entries(gate.headers)) Astro.response.headers.set(name, value);
+const visibleBlocks = selectPostResponseBlocks({ hasAccess: gate.hasAccess, content, previewBlocks: gate.previewBlocks });
+const paywall = gate.paywall && {
+  ...gate.paywall,
+  stripeEnabled: gate.paywall.stripeEnabled && (await getMembershipStatus(Astro.request)).stripeCheckoutAvailable === true,
+};
+const access = articleAccessMarkup(gate);
+const visibleEntry = gate.hasAccess ? entry : { ...entry, data: { ...entry.data, content: visibleBlocks } };
+const pageUrl = new URL(Astro.url.pathname, Astro.site ?? Astro.url);
+const seo = getSeoMeta(visibleEntry, { siteUrl: pageUrl.origin, path: pageUrl.pathname });
+const canonical = seo.canonical ?? pageUrl.href;
+// Extend the BlogPosting emitted by EmDashHead, including an editor's canonical override.
+const articleSchema = !isPreview && safeJsonLdSerialize({
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "@id": `${canonical}#article`,
+  ...access,
+});
+---
+<FieldNotes
+  title={title}
+  description={excerpt || seo.description || undefined}
+  card={getContentSeo(visibleEntry)?.image ? undefined : card}
+  content={{ collection: "posts", id: entry.data.id, slug: entry.id }}
+>
+  <article>
+    {articleSchema && <script is:inline type="application/ld+json" set:html={articleSchema} />}
+    <header>
+      <p class="folio">{gate.rule && gate.hasAccess && !isPreview ? "Members' edition" : "Workshop journal"}</p>
+      <h1 {...entry.edit.title}>{title}</h1>
+      <p class="deck" {...entry.edit.excerpt}>{excerpt}</p>
+    </header>
+    {!gate.hasAccess && <div class="prose"><PortableText value={visibleBlocks} /></div>}
+    <div class:list={{ "membership-restricted": access.isAccessibleForFree === false }}>
+      {gate.hasAccess && <div class="prose"><PortableText value={visibleBlocks} /></div>}
+      {!gate.hasAccess && paywall && (
+        paywall.requirement || paywall.stripeEnabled || (paywall.model !== "subscription" && paywall.x402Enabled)
+          ? <EmCashPaywall locator={locator} paywall={paywall} checkoutState={Astro.url.searchParams.get("em_cash_checkout")} />
+          : <ClosedDemo heading="Read the full article" />
+      )}
+    </div>
+  </article>
+</FieldNotes>

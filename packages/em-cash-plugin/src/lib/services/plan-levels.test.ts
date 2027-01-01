@@ -192,8 +192,10 @@ describe("plan names and descriptions", () => {
 			expect(Object.keys(item).sort()).toEqual([
 				"currency",
 				"description",
+				"kind",
 				"name",
 				"offers",
+				"requiresApproval",
 				"ruleId",
 				"scopeKey",
 				"scopeType",
@@ -498,6 +500,8 @@ describe("reading a collection that has several plans", () => {
 			offers: [{ interval: "month", price: 12 }],
 			trialDays: null,
 			currency: "gbp",
+			kind: "paid",
+			requiresApproval: false,
 		});
 	});
 

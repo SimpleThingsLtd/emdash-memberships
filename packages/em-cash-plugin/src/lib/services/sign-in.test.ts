@@ -14,6 +14,7 @@ vi.mock("../payments/stripe.js", async (importOriginal) => ({
 
 import { InMemoryKv, createTestConfig, createTestContent, createTestRepositories } from "../test-utils.js";
 import { configureEmCash, resolveEmCashConfig } from "../config.js";
+import { DEFAULT_READER_SIGN_IN } from "../reader-signin-policy.js";
 import {
 	EM_CASH_SESSION_COOKIE,
 	EM_CASH_SIGNIN_TOKEN_PARAM,
@@ -42,11 +43,16 @@ import {
 import { subscriptionPaymentRef } from "./subscriptions.js";
 import { verifiedMailboxSignIn, withMemberWrite } from "../member-tools/member-write.js";
 
+// The one-per-minute address bucket (added alongside the 15-minute and
+// hourly ones) is exercised in its own describe block below. Every other
+// test here issues several links for one address within the same minute to
+// exercise those other buckets, so it is turned off for the rest of the file.
 const config = createTestConfig({
 	stripeSecretKey: "sk_test_123",
 	publicSiteUrl: "https://example.com",
 	demoProtectedContentIds: [],
 	signInPath: "/account",
+	readerSignIn: { ...DEFAULT_READER_SIGN_IN, maxLinksPerEmailPerMinute: 0 },
 });
 
 const membersArticle = createTestContent({
@@ -416,7 +422,7 @@ describe("requesting a sign-in link", () => {
 });
 
 describe("a publisher's sign-in policy", () => {
-	const options = { readerSignIn: { cookieName: "publication_member", linkTtlMinutes: 1, sessionTtlDays: 2, maxLinksPerEmailPerHour: 2 } };
+	const options = { readerSignIn: { cookieName: "publication_member", linkTtlMinutes: 1, sessionTtlDays: 2, maxLinksPerEmailPerHour: 2, maxLinksPerEmailPerMinute: 0 } };
 	const policyConfig = { ...config, readerSignIn: resolveEmCashConfig({}, options).readerSignIn };
 	const email = "victim@example.com";
 	afterEach(() => configureEmCash({}));
@@ -475,6 +481,68 @@ describe("a publisher's sign-in policy", () => {
 		await issue("another@example.com", "signup", 3_599_999);
 		await issue(email, "signin", 3_600_000);
 		expect(sent.map(mail => mail.to)).toEqual([email, email, "another@example.com", email]);
+	});
+});
+
+describe("the per-address per-minute limit", () => {
+	const email = "victim@example.com";
+	// The file's shared `config` turns this bucket off (see its definition
+	// above); these tests are about the bucket itself, so they use the
+	// default policy instead.
+	const config = { ...createTestConfig({ stripeSecretKey: "sk_test_123", publicSiteUrl: "https://example.com", signInPath: "/account" }) };
+
+	async function issueFor(config: ReturnType<typeof createTestConfig>, address: string, elapsedMs: number, sender: SignInEmailSender, repositories: ReturnType<typeof createTestRepositories>) {
+		return requestSignInLink({ repositories, config, request: postRequest(), email: address,
+			now: new Date(NOW.getTime() + elapsedMs), emailSender: sender });
+	}
+
+	it("defaults to one link a minute, on top of the 15-minute and hourly buckets", async () => {
+		const { repositories } = await siteWithMember();
+		const { sender, sent } = fakeSender();
+		await issueFor(config, email, 0, sender, repositories);
+		const second = await issueFor(config, email, 1, sender, repositories);
+		expect(sent).toHaveLength(1);
+		expect(second).toEqual({ ok: true, message: SIGNIN_LINK_REQUESTED });
+		await issueFor(config, email, 60_000, sender, repositories);
+		expect(sent).toHaveLength(2);
+	});
+
+	it("counts every request toward the minute bucket too, known address or not, revealing nothing", async () => {
+		const { repositories } = await siteWithMember();
+		const { sender, sent } = fakeSender();
+		const first = await issueFor(config, "stranger@example.com", 0, sender, repositories);
+		const second = await issueFor(config, "stranger@example.com", 1, sender, repositories);
+		expect(first).toEqual(second);
+		expect(sent).toHaveLength(0);
+	});
+
+	it("is configurable via readerSignIn.maxLinksPerEmailPerMinute", async () => {
+		const { repositories } = await siteWithMember();
+		const { sender, sent } = fakeSender();
+		const twoPerMinute = { ...config, readerSignIn: { ...config.readerSignIn, maxLinksPerEmailPerMinute: 2 } };
+		await issueFor(twoPerMinute, email, 0, sender, repositories);
+		await issueFor(twoPerMinute, email, 1, sender, repositories);
+		expect(sent).toHaveLength(2);
+		await issueFor(twoPerMinute, email, 2, sender, repositories);
+		expect(sent).toHaveLength(2);
+	});
+
+	it("0 turns the minute bucket off, leaving the 15-minute one in charge", async () => {
+		const { repositories } = await siteWithMember();
+		const { sender, sent } = fakeSender();
+		const disabled = { ...config, readerSignIn: { ...config.readerSignIn, maxLinksPerEmailPerMinute: 0 } };
+		for (let attempt = 0; attempt < 3; attempt += 1) await issueFor(disabled, email, attempt, sender, repositories);
+		expect(sent).toHaveLength(3);
+		await issueFor(disabled, email, 3, sender, repositories);
+		expect(sent).toHaveLength(3);
+	});
+
+	it("is a separate bucket per address", async () => {
+		const { repositories } = await siteWithMember();
+		const { sender, sent } = fakeSender();
+		await issueFor(config, "victim@example.com", 0, sender, repositories);
+		await issueFor(config, "stranger@example.com", 0, sender, repositories);
+		expect(sent.map(mail => mail.to)).toEqual(["victim@example.com"]);
 	});
 });
 
@@ -841,6 +909,39 @@ describe("signing out", () => {
 	it("clears the cookie even without a session", async () => {
 		const result = await signOut({ repositories: createTestRepositories(), request: postRequest() });
 		expect(result.cookies?.[0]).toMatchObject({ name: EM_CASH_SESSION_COOKIE, value: "", maxAge: 0 });
+	});
+});
+
+describe("recording the reader's locale at sign-in", () => {
+	it("stores the caller-supplied locale on every reader record for the proved address", async () => {
+		const { repositories } = await siteWithMember();
+		const { sent, sender } = fakeSender();
+		await requestLink(repositories, sender, "victim@example.com");
+		const result = await completeSignIn({
+			repositories, request: postRequest(), token: tokenFrom(sent[0]), now: NOW, locale: "fr",
+		});
+		expect(result.ok).toBe(true);
+		const [reader] = await repositories.readers.listByEmailKey("victim@example.com");
+		expect(reader?.locale).toBe("fr");
+	});
+
+	it("falls back to English for an unrecognised locale rather than storing it verbatim", async () => {
+		const { repositories } = await siteWithMember();
+		const { sent, sender } = fakeSender();
+		await requestLink(repositories, sender, "victim@example.com");
+		await completeSignIn({ repositories, request: postRequest(), token: tokenFrom(sent[0]), now: NOW, locale: "not a locale" });
+		const [reader] = await repositories.readers.listByEmailKey("victim@example.com");
+		expect(reader?.locale).toBe("en");
+	});
+
+	it("records nothing when the caller gives no locale, and never fails sign-in if recording cannot", async () => {
+		const { repositories } = await siteWithMember();
+		const { sent, sender } = fakeSender();
+		await requestLink(repositories, sender, "victim@example.com");
+		const result = await completeSignIn({ repositories, request: postRequest(), token: tokenFrom(sent[0]), now: NOW });
+		expect(result.ok).toBe(true);
+		const [reader] = await repositories.readers.listByEmailKey("victim@example.com");
+		expect(reader?.locale).toBeUndefined();
 	});
 });
 

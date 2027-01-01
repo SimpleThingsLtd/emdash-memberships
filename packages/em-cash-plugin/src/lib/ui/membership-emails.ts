@@ -27,6 +27,7 @@ export const KIND_LABELS: Record<MembershipEmailKind, string> = {
 	"owner.renewal_paid": "Owner: renewal paid",
 	"member.trial_ending": "Member: trial ending",
 	"member.win_back": "Member: invitation to rejoin",
+	"member.access_ending": "Member: access ending soon",
 	"member.gift_received": "Member: gift received",
 	"member.gift_redeemed": "Member: gift redeemed",
 	"member.gift_bought": "Member: gift or founding purchase receipt",
@@ -38,6 +39,20 @@ export const KIND_LABELS: Record<MembershipEmailKind, string> = {
 	"member.founding_ended": "Member: founding access ended",
 	"member.team_invited": "Member: team invitation",
 	"member.team_changed": "Member: team membership changed",
+	"member.plan_approved": "Member: plan application approved",
+};
+
+/**
+ * Labels for the admin's "which locale's wording" picker, in the order
+ * shown. English first: it is the fallback, and the locale an existing
+ * edited template already applies to.
+ */
+export const LOCALE_LABELS: Record<string, string> = {
+	en: "English",
+	fr: "French",
+	de: "German",
+	es: "Spanish",
+	it: "Italian",
 };
 
 const REASON_LABELS: Record<string, string> = {

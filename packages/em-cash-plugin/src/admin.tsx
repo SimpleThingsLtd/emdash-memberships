@@ -7,7 +7,7 @@ import * as React from "react";
 import { MemberRegisterPage } from "./lib/member-tools/register-panel.js";
 import { MemberToolsPage } from "./lib/member-tools/admin-page.js";
 import { EM_CASH_PLUGIN_ID } from "./lib/types.js";
-import type { EditorAccessStatusRouteOutput, EditorProtection, EditorProtectionChange } from "./lib/types.js";
+import type { EditorAccessStatusRouteOutput, EditorProtection, EditorProtectionChange, QuickAccessChoice, QuickProtectionChange } from "./lib/types.js";
 
 interface PostAccessStatusFieldProps {
 	label?: string;
@@ -40,6 +40,7 @@ function toneForState(state: EditorAccessStatusRouteOutput["state"] | "draft") {
 		case "inherited_path":
 		case "inherited_collection":
 		case "inherited_site":
+		case "inherited_translation":
 			return {
 				accent: "#1d4ed8",
 				background: "rgba(59, 130, 246, 0.08)",
@@ -90,11 +91,12 @@ async function readProtection(
 	collection: string,
 	entryId: string,
 	protect?: EditorProtectionChange,
+	quickProtect?: QuickProtectionChange,
 ): Promise<EditorProtection> {
 	const response = await apiFetch("/_emdash/api/plugins/em-cash/editor-protection", {
 		method: "POST",
 		headers: { "content-type": "application/json" },
-		body: JSON.stringify({ collection, entryId, protect }),
+		body: JSON.stringify({ collection, entryId, protect, quickProtect }),
 	});
 	const result = await response.json() as { data?: EditorProtection; error?: { message?: string } };
 	if (!response.ok || !result.data) {
@@ -103,12 +105,102 @@ async function readProtection(
 	return result.data;
 }
 
+const QUICK_ACCESS_LABELS: Record<QuickAccessChoice, string> = {
+	none: "No quick setting (use the inherited price)",
+	free: "Always free",
+	signed_in: "Any signed-in reader",
+	plan: "A plan",
+};
+
+/**
+ * Always free, any signed-in reader, or a plan, plus a teaser length in
+ * paragraphs, without visiting Access conditions. Writes this entry's own
+ * direct rule; it never touches a sibling translation's rule, so an
+ * explicit rule on a translation still wins and `data.quick` reports when
+ * this entry is currently inheriting one.
+ */
+function QuickProtection({ data, saving, onSave }: {
+	data: EditorProtection;
+	saving: boolean;
+	onSave: (change: QuickProtectionChange) => void;
+}) {
+	const quick = data.quick;
+	const [access, setAccess] = React.useState<QuickAccessChoice>(quick.access);
+	const [planId, setPlanId] = React.useState(quick.planId ?? "");
+	const [previewBlocks, setPreviewBlocks] = React.useState(String(quick.previewBlocks ?? ""));
+
+	React.useEffect(() => {
+		setAccess(quick.access);
+		setPlanId(quick.planId ?? "");
+		setPreviewBlocks(String(quick.previewBlocks ?? ""));
+	}, [quick.access, quick.planId, quick.previewBlocks]);
+
+	const previewOptions = [...new Set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, quick.maxPreviewBlocks, quick.previewBlocks ?? 0])]
+		.filter((value) => value >= 0 && value <= quick.maxPreviewBlocks)
+		.sort((left, right) => left - right);
+
+	const nextBlocks = previewBlocks === "" ? null : Number(previewBlocks);
+	const dirty = access !== quick.access || (planId || null) !== quick.planId || nextBlocks !== quick.previewBlocks;
+
+	function save() {
+		onSave({
+			access,
+			...(access === "plan" ? { planId: planId || undefined } : {}),
+			previewBlocks: nextBlocks,
+			expectedAccess: quick.access,
+			expectedPlanId: quick.planId,
+			expectedPreviewBlocks: quick.previewBlocks,
+		});
+	}
+
+	return (
+		<fieldset disabled={saving} style={{ display: "grid", gap: 8, border: "1px solid rgba(148, 163, 184, 0.35)", borderRadius: 10, padding: 10 }}>
+			<legend style={{ fontWeight: 600, fontSize: 13 }}>Quick settings for this entry</legend>
+			{quick.inheritedFromContentId && (
+				<p>Currently inherited from its translation at {quick.inheritedFromContentId}. Saving here sets this entry's own rule instead.</p>
+			)}
+			<label>
+				Who can read this entry{" "}
+				<select value={access} onChange={(event) => setAccess(event.target.value as QuickAccessChoice)}>
+					{(["none", "free", "signed_in", "plan"] as const).map((value) => (
+						<option key={value} value={value}>{QUICK_ACCESS_LABELS[value]}</option>
+					))}
+				</select>
+			</label>
+			{access === "plan" && data.plans.length > 0 && (
+				<label>
+					Plan{" "}
+					<select value={planId} onChange={(event) => setPlanId(event.target.value)}>
+						<option value="">Choose a plan</option>
+						{data.plans.map((plan) => <option value={plan.id} key={plan.id}>{plan.label}</option>)}
+					</select>
+				</label>
+			)}
+			{access === "plan" && data.plans.length === 0 && <p role="alert">Create a membership plan first.</p>}
+			{access !== "none" && (
+				<label>
+					Preview length for refused readers (paragraphs){" "}
+					<select value={previewBlocks} onChange={(event) => setPreviewBlocks(event.target.value)}>
+						<option value="">Use the plain word preview instead</option>
+						{previewOptions.map((value) => <option value={value} key={value}>{value}</option>)}
+					</select>
+				</label>
+			)}
+			<button type="button" disabled={!dirty || saving || (access === "plan" && !planId)} onClick={save}
+				style={{ width: "fit-content", padding: "6px 12px", borderRadius: 8, border: "1px solid currentColor" }}>
+				{saving ? "Saving…" : "Save quick settings"}
+			</button>
+		</fieldset>
+	);
+}
+
 function EntryProtection({ collection, id, onSaved }: { collection: string; id: string; onSaved: () => void }) {
 	const [data, setData] = React.useState<EditorProtection | null>(null);
 	const [target, setTarget] = React.useState("content");
 	const [planId, setPlanId] = React.useState("");
 	const [message, setMessage] = React.useState("");
 	const [saving, setSaving] = React.useState(false);
+	const [quickSaving, setQuickSaving] = React.useState(false);
 
 	React.useEffect(() => {
 		let cancelled = false;
@@ -141,11 +233,26 @@ function EntryProtection({ collection, id, onSaved }: { collection: string; id: 
 		}
 	}
 
+	async function saveQuick(change: QuickProtectionChange) {
+		setQuickSaving(true);
+		setMessage("");
+		try {
+			setData(await readProtection(collection, id, undefined, change));
+			setMessage("Quick settings saved.");
+			onSaved();
+		} catch (error) {
+			setMessage(error instanceof Error ? error.message : "Quick settings could not be saved.");
+		} finally {
+			setQuickSaving(false);
+		}
+	}
+
 	return (
 		<div style={{ display: "grid", gap: 12 }}>
 			<h3 style={{ fontWeight: 700 }}>Membership protection</h3>
 			{data && <>
 				{data.conflict && <p role="status">{data.conflict}</p>}
+				<QuickProtection data={data} saving={quickSaving} onSave={saveQuick} />
 				{data.rule?.requirement && <p>
 					{data.rule.requirement.kind === "signed_in" ? "A verified sign-in opens this entry." : `This entry requires the “${data.rule.requirement.name}” capability.`}
 				</p>}
@@ -168,6 +275,30 @@ function EntryProtection({ collection, id, onSaved }: { collection: string; id: 
 								</option>)}
 							</select>
 						</label>
+						{scope === "collection" && data.searchWarning === "unknown" && (
+							<div role="status" style={{
+								border: "1px solid #9ca3af", borderRadius: 8, padding: 12,
+								background: "rgba(107, 114, 128, 0.08)", color: "#374151", display: "grid", gap: 4,
+							}}>
+								<strong>Search exposure for {collection} could not be checked</strong>
+								<p style={{ margin: 0 }}>
+									The plugin could not reach the database from this runtime, so it cannot
+									tell whether a Portable Text body field is still searchable. This is not
+									the same as "nothing unsafe found" -- reload once the database is
+									reachable, or run <code>npx em-cash-protected-search local</code> to be sure.
+								</p>
+							</div>
+						)}
+						{scope === "collection" && data.searchWarning && data.searchWarning !== "unknown" && (
+							<div role="alert" style={{
+								border: "1px solid #b91c1c", borderRadius: 8, padding: 12,
+								background: "rgba(220, 38, 38, 0.08)", color: "#7f1d1d", display: "grid", gap: 4,
+							}}>
+								<strong>Search can still return {data.searchWarning.collection}&rsquo;s body</strong>
+								<p style={{ margin: 0 }}>{data.searchWarning.message}</p>
+								<code style={{ userSelect: "all" }}>{data.searchWarning.command}</code>
+							</div>
+						)}
 						{scope === "collection" && <p>This applies to existing and future entries. Entry, tag and category rules take precedence.</p>}
 						{term && <p>Applies to every entry assigned this {term.taxonomy}, including future entries. An entry rule takes precedence. Any plan selected by a matching tag or category can open the entry.</p>}
 						{current?.missingPlan ? (

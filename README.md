@@ -8,15 +8,15 @@ The [native plugin](packages/em-cash-plugin/README.md) runs on your EmDash site.
 
 ## Install on your site
 
-We tested [Memberships 0.6.2](https://www.npmjs.com/package/@simplethingsltd/emdash-memberships/v/0.6.2) on EmDash 1.8.0. Use server rendering, a verified sender for sign-in links and a Stripe sandbox for your first test.
+We tested [Memberships 0.7.0](https://www.npmjs.com/package/@simplethingsltd/emdash-memberships/v/0.7.0) on EmDash 1.8.0. Use server rendering, a verified sender for sign-in links and a Stripe sandbox for your first test.
 
 ```sh
-pnpm add --save-exact @simplethingsltd/emdash-memberships@0.6.2
+pnpm add --save-exact @simplethingsltd/emdash-memberships@0.7.0
 ```
 
 Follow the [setup instructions](https://emdashmemberships.com/start.md) to register the plugin, protect a lesson and test it signed out. Check that the preview and search results leave the paid text out. Then grant a test reader access and open the lesson again.
 
-The [setup guide in the EmDash directory](https://plugins.emdashcms.com/plugins/@emdashmemberships.bsky.social/emdash-memberships) has its own version, 0.1.6. Installing the guide gives you instructions. The npm package above runs the membership checks.
+The [setup guide in the EmDash directory](https://plugins.emdashcms.com/plugins/@emdashmemberships.bsky.social/emdash-memberships) has its own version, 0.1.7. Installing the guide gives you instructions. The npm package above runs the membership checks.
 
 The tested hosts include EmDash 1.4 through 1.8 on Astro 6 and 7. Use Node.js 22.16 or later for Astro 6 and 22.23.4 or later for Astro 7. On a new Cloudflare D1 site, [check the indexes and scheduled jobs](https://emdashmemberships.com/changelog#first-sign-in) on a copy before opening sign-in. Existing members or purchases? Leave the first-install SQL alone.
 

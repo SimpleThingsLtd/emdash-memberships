@@ -1,8 +1,42 @@
 import { describe, expect, it } from "vitest";
 
-import { resolveEmCashConfig } from "./config.js";
+import { parseAccessEndingDays, parseReaderLocale, resolveEmCashConfig } from "./config.js";
+
+describe("parseReaderLocale", () => {
+	it("defaults to English when unset or not shaped like a language tag", () => {
+		for (const value of [undefined, "", "english", "123", "e"]) {
+			expect(parseReaderLocale(value)).toBe("en");
+		}
+	});
+
+	it("lower-cases a well-formed tag and keeps a region or script subtag", () => {
+		expect(parseReaderLocale("FR")).toBe("fr");
+		expect(parseReaderLocale(" Pt-BR ")).toBe("pt-br");
+	});
+});
+
+describe("parseAccessEndingDays", () => {
+	it("defaults to 3 when unset, empty or out of range", () => {
+		for (const value of [undefined, "", "-1", "91", "abc", "1.5"]) {
+			expect(parseAccessEndingDays(value)).toBe(3);
+		}
+	});
+
+	it("accepts whole days from 0 to 90", () => {
+		expect(parseAccessEndingDays("0")).toBe(0);
+		expect(parseAccessEndingDays("7")).toBe(7);
+		expect(parseAccessEndingDays("90")).toBe(90);
+	});
+});
 
 describe("resolveEmCashConfig", () => {
+	it("defaults the reader locale to English and the access-ending reminder to 3 days", () => {
+		expect(resolveEmCashConfig({})).toMatchObject({ readerLocale: "en", accessEndingDays: 3 });
+		expect(
+			resolveEmCashConfig({ EM_CASH_READER_LOCALE: "fr", EM_CASH_ACCESS_ENDING_DAYS: "5" }),
+		).toMatchObject({ readerLocale: "fr", accessEndingDays: 5 });
+	});
+
 	it("normalizes ordered public support contacts and refuses malformed lists", () => {
 		expect(resolveEmCashConfig({}).supportEmails).toEqual([]);
 		expect(resolveEmCashConfig({ EM_CASH_SUPPORT_EMAILS: " Studio@Example.org , team@example.com,STUDIO@EXAMPLE.ORG " }).supportEmails)

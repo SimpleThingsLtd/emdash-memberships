@@ -26,6 +26,8 @@ function formatModelLabel(rule: RuleRecord): string {
 			return `Metered free (${rule.freeCount ?? 0} free in ${rule.windowDays ?? 0} days)`;
 		case "subscription":
 			return rule.interval === "year" ? "Yearly membership" : "Monthly membership";
+		case "free":
+			return "Free membership";
 	}
 }
 
@@ -115,20 +117,30 @@ export async function resolveEditorAccessStatus(input: {
 	terms?: ProtectionTerm<string>[];
 	url?: string;
 	readFields?: ReadPublishedAccessFields;
+	/** The entry's database ID and translation group, when known, so a rule
+	 * with no match on this exact entry can fall back to a sibling
+	 * translation's direct rule (task 1). Older callers that send only a
+	 * slug omit these and see exactly the previous behaviour. */
+	entryId?: string;
+	translationGroup?: string | null;
 }): Promise<EditorAccessStatusRouteOutput> {
 	const nowIso = new Date().toISOString();
 	await ensureConfiguredRules({ repositories: input.repositories, config: input.config, nowIso });
 
 	const contentId = `${input.collection}/${input.slug}`;
+	const translation = input.entryId ? { entryId: input.entryId, translationGroup: input.translationGroup } : undefined;
 	const [directRule, termRules, collectionRule, siteRule] = await Promise.all([
 		input.repositories.rules.findByScope("content", contentId),
 		input.repositories.rules.forTerms(input.terms ?? []),
 		input.repositories.rules.findByScope("collection", input.collection),
 		input.repositories.rules.findByScope("site", "default"),
 	]);
-	const resolvedRules = await input.repositories.rules.resolveScopeForContent(input.collection, contentId, input.terms, input.url);
+	const resolvedRules = await input.repositories.rules.resolveScopeForContent(input.collection, contentId, input.terms, input.url, translation);
 	const open = await publicAccess(resolvedRules, new Date(nowIso), input.readFields);
 	const effectiveRule = open?.rule ?? resolvedRules[0] ?? null;
+	const translationRule = !directRule && effectiveRule?.scopeType === "content" && effectiveRule.scopeKey !== contentId
+		? effectiveRule
+		: null;
 	if (open) {
 		const openRule = open.rule;
 		return {
@@ -183,12 +195,13 @@ export async function resolveEditorAccessStatus(input: {
 	}
 
 	const states = { content: "direct", tag: "inherited_term", category: "inherited_term", term: "inherited_term", collection: "inherited_collection", site: "inherited_site", path: "inherited_path" } as const;
+	const effectiveState = translationRule ? "inherited_translation" : states[effectiveRule.scopeType];
 	if (effectiveRule.requirement) {
 		const label = requirementLabel(effectiveRule);
 		const view = effectiveRule.lockedView;
 		return {
 			contentId, collection: input.collection, slug: input.slug, title: input.title,
-			state: states[effectiveRule.scopeType], effectiveScopeType: effectiveRule.scopeType,
+			state: effectiveState, effectiveScopeType: effectiveRule.scopeType,
 			effectiveRule, directRule, collectionRule, siteRule,
 			statusLabel: label, sourceLabel: `${effectiveRule.scopeType} · ${effectiveRule.scopeKey}`, priceLabel: "Account access",
 			modelLabel: label, summary: `${label} is required to read this entry.`,
@@ -210,10 +223,11 @@ export async function resolveEditorAccessStatus(input: {
 			return `${rule.scopeType} “${term?.label ?? rule.scopeKey}”`;
 		});
 		const sourceLabel = fromTerm ? `Inherited from ${sources.join(", ")}`
+			: translationRule ? `Inherited from its translation at ${translationRule.scopeKey}`
 			: effectiveRule.scopeType === "path" ? `Path rule ${effectiveRule.scopeKey}` : effectiveRule.scopeType === "content" ? "Article editor protection" : "Collection editor protection";
 		return {
 			contentId, collection: input.collection, slug: input.slug, title: input.title,
-			state: states[effectiveRule.scopeType],
+			state: effectiveState,
 			effectiveScopeType: effectiveRule.scopeType,
 			effectiveRule, directRule, collectionRule, siteRule,
 			statusLabel: plans.length ? "Membership protection" : "Plan unavailable",
@@ -234,6 +248,43 @@ export async function resolveEditorAccessStatus(input: {
 				? `${formatMoney(effectiveRule.priceUsd, input.config.currency)} a ${effectiveRule.interval ?? "month"}`
 				: formatMoney(effectiveRule.priceUsd, input.config.currency);
 	const modelLabel = effectiveRule.dripDays ? `${formatModelLabel(effectiveRule)} · verified members after ${effectiveRule.dripDays} days` : formatModelLabel(effectiveRule);
+
+	if (translationRule) {
+		return {
+			contentId,
+			collection: input.collection,
+			slug: input.slug,
+			title: input.title,
+			state: "inherited_translation",
+			effectiveScopeType: "content",
+			effectiveRule, directRule, collectionRule, siteRule,
+			statusLabel: "Inherited from a translation",
+			sourceLabel: `Direct rule on ${translationRule.scopeKey}`,
+			priceLabel,
+			modelLabel,
+			summary: `Readers pay ${priceLabel.toLowerCase()} because this post's translation at ${translationRule.scopeKey} has its own price.`,
+			detail: "A reader who bought or unlocked that translation can also open this one. Setting a price here overrides it for this post only.",
+			actions: [
+				primaryAction(
+					"Set a different price for this post",
+					"Start from the translation's pricing, then adjust it just for this post if needed.",
+					buildPrefilledOverrideHref({
+						contentId,
+						rule: effectiveRule,
+						config: input.config,
+					}),
+				),
+				secondaryAction(
+					"Edit the translation's price",
+					"Open the translation's own rule if you want both posts to change together.",
+					buildRulesHref({
+						scopeType: "content",
+						editRuleId: translationRule.id,
+					}),
+				),
+			],
+		};
+	}
 
 	if (directRule) {
 		const hasBroaderFallback = Boolean(termRules.length || collectionRule || siteRule);

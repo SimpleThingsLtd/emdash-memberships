@@ -61,6 +61,8 @@ interface RuleFormValues {
 	ttlHours?: number;
 	freeCount?: number;
 	windowDays?: number;
+	/** Metered-free rules: count a signed-in reader's free reads by their proved email instead of their cookie. */
+	meterByVerifiedReader?: boolean;
 	/** Membership rules: how often `priceUsd` is charged. */
 	interval?: SubscriptionInterval;
 	/** Membership rules: optional yearly price beside a monthly one. */
@@ -199,6 +201,7 @@ function buildRuleFormSchema(currency: string) {
 		ttlHours: optionalPositiveInt,
 		freeCount: optionalPositiveInt,
 		windowDays: optionalPositiveInt,
+		meterByVerifiedReader: z.boolean().optional(),
 		interval: z.preprocess(emptyStringToUndefined, z.enum(["month", "year"]).optional()),
 		yearlyPriceUsd: z.preprocess(
 			parsePriceInput,
@@ -608,6 +611,10 @@ function toRuleFormValues(input: {
 			editingRule?.windowDays ?? undefined,
 			{ requireValue: model === "metered-free" },
 		),
+		meterByVerifiedReader:
+			values && Object.prototype.hasOwnProperty.call(values, "meterByVerifiedReader")
+				? values.meterByVerifiedReader === "true" || values.meterByVerifiedReader === true
+				: (editingRule?.meterByVerifiedReader ?? false),
 		...(model === "subscription"
 			? {
 					interval,
@@ -1040,6 +1047,8 @@ function buildRuleRecord(input: {
 			values.model === "metered-free"
 				? values.windowDays ?? existing?.windowDays ?? config.defaultWindowDays
 				: null,
+		meterByVerifiedReader:
+			values.model === "metered-free" && values.meterByVerifiedReader === true ? true : undefined,
 		interval: values.model === "subscription" ? (values.interval ?? "month") : null,
 		yearlyPriceUsd:
 			values.model === "subscription" && values.yearlyPriceUsd !== undefined

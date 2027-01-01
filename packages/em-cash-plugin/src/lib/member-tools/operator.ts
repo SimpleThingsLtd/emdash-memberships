@@ -144,7 +144,7 @@ export async function accountHistory(ctx: MemberToolsContext, repos: EmCashRepos
 	const access = await Promise.all(stackGiftEntitlements(entitlements).map(async (e: EntitlementRecord) => ({
 		id: e.source === "grant" && !e.gift ? e.id : await portableId("entitlement", e.id), plan: e.ruleId ?? e.ruleScopeKey ?? e.contentId,
 		source: e.gift?.kind ?? e.source,
-		status: e.status !== "active" ? e.status : e.startsAt && e.startsAt > nowIso ? "scheduled" : e.expiresAt && e.expiresAt <= nowIso ? "expired" : "active",
+		status: e.status !== "active" ? e.status : e.suspendedAt ? "suspended" : e.startsAt && e.startsAt > nowIso ? "scheduled" : e.expiresAt && e.expiresAt <= nowIso ? "expired" : "active",
 		start: e.gift?.redeemedAt ?? e.startsAt ?? e.createdAt, end: e.expiresAt,
 		...(e.compTime ? { compTime: true, reason: e.note, grantedBy: e.grantedBy } : {}),
 	})));

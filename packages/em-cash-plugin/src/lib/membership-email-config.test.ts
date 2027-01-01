@@ -26,6 +26,7 @@ describe("membership email settings", () => {
 			"owner.renewal_paid": false,
 			"member.trial_ending": true,
 			"member.win_back": true,
+			"member.access_ending": false,
 			"member.gift_received": true,
 			"member.gift_redeemed": true,
 			"member.gift_bought": true,
@@ -37,6 +38,7 @@ describe("membership email settings", () => {
 			"member.founding_ended": true,
 			"member.team_invited": true,
 			"member.team_changed": true,
+			"member.plan_approved": true,
 		});
 	});
 

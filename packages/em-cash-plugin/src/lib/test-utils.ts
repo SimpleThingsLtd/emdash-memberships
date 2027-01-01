@@ -7,6 +7,7 @@ import type { MemberNote } from "./member-tools/operator.js";
 import type { StoredEvent, IntegrationDelivery } from "./member-tools/events.js";
 import type { BillingChange } from "./services/retention-policy.js";
 import type { LifecycleJob } from "./repositories/lifecycle-delivery.js";
+import type { McpAuditRecord } from "./repositories/mcp-audit.js";
 import type { KVAccess, StorageCollection } from "emdash";
 
 import { defaultMembershipEmailSettings } from "./membership-email-config.js";
@@ -17,6 +18,7 @@ import type {
 	ContentReference,
 	EmCashConfig,
 	EntitlementRecord,
+	MembershipRequestRecord,
 	ReaderRecord,
 	RuleRecord,
 	SubscriptionRecord,
@@ -286,6 +288,8 @@ export function createTestStorage() {
 		analytics_events: new InMemoryStorageCollection<AnalyticsEventRecord>(),
 		subscriptions: new InMemoryStorageCollection<SubscriptionRecord>(),
 		import_chunks: new InMemoryStorageCollection<ImportChunkRecord>(),
+		membership_requests: new InMemoryStorageCollection<MembershipRequestRecord>(),
+		mcp_audit_log: new InMemoryStorageCollection<McpAuditRecord>(),
 	};
 }
 
@@ -398,6 +402,8 @@ export function createCountedTestRepositories() {
 			analytics_events: counted(storage.analytics_events, "analytics_events", counter),
 			subscriptions: counted(storage.subscriptions, "subscriptions", counter),
 			import_chunks: counted(storage.import_chunks, "import_chunks", counter),
+			membership_requests: counted(storage.membership_requests, "membership_requests", counter),
+			mcp_audit_log: counted(storage.mcp_audit_log, "mcp_audit_log", counter),
 		},
 		kv: counted(kv, "kv", counter),
 	});
@@ -433,6 +439,9 @@ export function createTestConfig(overrides: Partial<EmCashConfig> = {}): EmCashC
 		seedPlans: [],
 		seedPlansError: null,
 		membershipEmails: defaultMembershipEmailSettings(),
+		signOutEndedSubscriptions: false,
+		readerLocale: "en",
+		accessEndingDays: 3,
 		...overrides,
 	};
 }

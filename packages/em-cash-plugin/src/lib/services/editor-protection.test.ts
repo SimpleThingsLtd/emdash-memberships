@@ -1,10 +1,55 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createTestConfig, createTestContent, createTestRepositories } from "../test-utils.js";
 import type { EntitlementRecord, ProtectionTerm, RuleRecord } from "../types.js";
 import { protectionTerms } from "../protection-terms.js";
 import { resolveAccess } from "./access.js";
 import { editorProtection } from "./editor-protection.js";
 import { grantMembership } from "./grants.js";
+
+// `searchSafetyWarning()`/`searchIndexCoverage()` (protection-coverage.ts) are
+// unit-tested in isolation against a mocked `emdash/runtime`, but nothing
+// previously drove `editorProtection()` itself through that same mock, so the
+// wiring from `editorProtection()` to `EditorProtection.searchWarning` (the
+// field the admin UI's blocking banner reads) was exercised nowhere outside
+// of that lower-level test. In a plain vitest run with no mock, the real
+// `getDb()` throws and the warning is silently swallowed to "unknown",
+// proving nothing about the wiring. This mock makes the collection's search
+// exposure genuinely unsafe so the full call path can be asserted instead.
+//
+// The same mocked `getDb()` also backs `content-translations.ts`'s
+// translation-group fallback (`db.withTables(...).selectFrom(...)`, see
+// content-translations.test.ts and the "reports a sibling translation's
+// rule as inherited" case below), so it exposes both shapes: a plain
+// `selectFrom`/`introspection` for protection-coverage's untyped queries,
+// and `withTables()` for content-translations's typed ones.
+vi.mock("emdash/runtime", () => ({
+	getDb: async () => {
+		const query = {
+			innerJoin: () => query,
+			select: () => query,
+			where: () => query,
+			execute: async () => [{ slug: "content", type: "portableText" }],
+		};
+		return {
+			selectFrom: () => query,
+			introspection: {
+				getTables: async () => [{ name: "_emdash_fts_posts", columns: [{ name: "title" }, { name: "content" }] }],
+			},
+			withTables: () => ({
+				dynamic: { table: (name: string) => ({ as: () => ({ __table: name }) }) },
+				selectFrom: () => {
+					const builder = {
+						select: () => builder,
+						where: () => builder,
+						limit: () => builder,
+						execute: async () => [{ slug: "hello-world" }],
+					};
+					return builder;
+				},
+			}),
+		};
+	},
+}));
 
 const content = createTestContent();
 const config = createTestConfig({ demoProtectedContentIds: [] });
@@ -57,10 +102,25 @@ async function accessFixture(entry = content) {
 		expect(await grantMembership({ repositories, email, ruleId: rule.id })).toMatchObject({ ok: true });
 		return reader("member", `member:${email}`);
 	}
-	const editor = (protect?: Parameters<typeof editorProtection>[0]["protect"]) =>
-		editorProtection({ repositories, config, request: new Request(entry.url), entry, body: [], protect });
+	const editor = (
+		protect?: Parameters<typeof editorProtection>[0]["protect"],
+		quickProtect?: Parameters<typeof editorProtection>[0]["quickProtect"],
+	) =>
+		editorProtection({ repositories, config, request: new Request(entry.url), entry, body: [], protect, quickProtect });
 	return { repositories, paid, grant, editor, reader };
 }
+
+it("wires a real search safety warning through to EditorProtection.searchWarning and the coverage panel", async () => {
+	const repositories = createTestRepositories();
+	const result = await editorProtection({ repositories, config, request: new Request(content.url), entry: content, body: [] });
+	expect(result.searchWarning).not.toBeNull();
+	expect(result.searchWarning).not.toBe("unknown");
+	if (!result.searchWarning || result.searchWarning === "unknown") throw new Error("Expected a populated search warning");
+	expect(result.searchWarning).toMatchObject({ collection: "posts", fields: ["content"] });
+	const searchEntry = result.coverage.find((item) => item.surface.startsWith("EmDash search index"));
+	expect(searchEntry?.evidence).toBe("Measured");
+	expect(searchEntry?.detail).toContain(result.searchWarning.message);
+});
 
 describe.each(["content", "collection"] as const)("editor protection for %s", (scope) => {
 	it("adds the selected plan and retains memberships and grants that already cover the entry", async () => {
@@ -150,6 +210,58 @@ it("accepts either matching term’s real plan, preserves covering access and fo
 	expect(await gate([{ ...category, id: "child", label: "Journal child" }]))
 		.toMatchObject({ rule: { scopeType: "collection", id: sameCollection.id } });
 	expect(await gate([])).toMatchObject({ rule: { scopeType: "collection" } });
+});
+
+describe("the Membership protection field's quick settings", () => {
+	it("round-trips always free, any signed-in reader and a plan through editorProtection, and reports the current choice", async () => {
+		const { repositories, editor } = await accessFixture();
+		await repositories.rules.delete(oneArticle.id);
+
+		let result = await editor(undefined, { access: "free" });
+		expect(result.quick).toMatchObject({ access: "free", inheritedFromContentId: null });
+
+		result = await editor(undefined, { access: "signed_in", expectedAccess: "free" });
+		expect(result.quick).toMatchObject({ access: "signed_in" });
+		expect(result.rule?.requirement).toEqual({ kind: "signed_in" });
+
+		result = await editor(undefined, { access: "plan", planId: selected.id, expectedAccess: "signed_in" });
+		expect(result.quick).toMatchObject({ access: "plan", planId: selected.id });
+
+		result = await editor(undefined, { access: "none", expectedAccess: "plan", expectedPlanId: selected.id });
+		expect(result.quick).toMatchObject({ access: "none", planId: null });
+	});
+
+	it("rejects a stale quick-settings save and keeps the existing protection", async () => {
+		const { editor } = await accessFixture();
+		await editor(undefined, { access: "free" });
+		await expect(editor(undefined, { access: "signed_in", expectedAccess: "none" }))
+			.rejects.toMatchObject({ code: "PROTECTION_CHANGED" });
+		expect((await editor()).quick).toMatchObject({ access: "free" });
+	});
+
+	it("reports a sibling translation's rule as inherited, and saving here still creates this entry's own", async () => {
+		const repositories = createTestRepositories();
+		const translationGroup = "group-1";
+		const sibling = { id: "en-rule", scopeType: "content" as const, scopeKey: "posts/hello-world", model: "per-article" as const,
+			priceUsd: 0.05, previewMode: "truncate" as const, previewWords: 150, ttlHours: null, freeCount: null, windowDays: null,
+			requiredPlanId: undefined, createdAt: now, updatedAt: now };
+		await repositories.rules.create(sibling);
+		const entry = { ...content, entryId: "entry-fr", slug: "bonjour", contentId: "posts/bonjour", translationGroup };
+
+		const first = await editorProtection({ repositories, config, request: new Request(entry.url), entry, body: [] });
+		// The sibling's rule is a plain per-article unlock (no free, signed-in
+		// or plan marker), reported as inherited from its own content ID.
+		expect(first.quick).toMatchObject({ access: "none", inheritedFromContentId: "posts/hello-world" });
+
+		// Saving a quick choice here always writes this entry's own rule.
+		const second = await editorProtection({
+			repositories, config, request: new Request(entry.url), entry, body: [],
+			quickProtect: { access: "free", expectedAccess: "none" },
+		});
+		expect(second.quick).toMatchObject({ access: "free", inheritedFromContentId: null });
+		expect(await repositories.rules.findByScope("content", "posts/bonjour")).toMatchObject({ free: true });
+		expect(await repositories.rules.findByScope("content", "posts/hello-world")).toMatchObject({ id: "en-rule", priceUsd: 0.05 });
+	});
 });
 
 it("uses the EmDash assignment group across translations and keeps tag and category identities separate", () => {

@@ -10,6 +10,20 @@ export function isSubscriptionRule(rule: Pick<RuleRecord, "model">): boolean {
 	return rule.model === "subscription";
 }
 
+/** A free plan (decision: 0.7 "Joinable free plan"): joined, not bought, and never billed through Stripe. */
+export function isFreePlanRule(rule: Pick<RuleRecord, "model">): boolean {
+	return rule.model === "free";
+}
+
+/**
+ * A rule that is a plan a reader joins or subscribes to, paid or free. Used
+ * wherever several plans are allowed to share one scope, and wherever a
+ * free plan must be granted or listed exactly as a paid membership is.
+ */
+export function isMembershipRule(rule: Pick<RuleRecord, "model">): boolean {
+	return isSubscriptionRule(rule) || isFreePlanRule(rule);
+}
+
 /**
  * The saved rule that stops `candidate` from joining its scope, or null.
  * Several membership plans may share a site or collection scope (levels:
@@ -29,8 +43,8 @@ export function findScopeConflict(
 				rule.model !== "reader-access" &&
 				!rule.requiredPlanId &&
 				(candidate.scopeType === "content" ||
-					!isSubscriptionRule(candidate) ||
-					!isSubscriptionRule(rule)),
+					!isMembershipRule(candidate) ||
+					!isMembershipRule(rule)),
 		) ?? null
 	);
 }

@@ -98,7 +98,7 @@ describe("membership status", () => {
 			now: NOW,
 		});
 
-		expect(status).toEqual({ isMember: false, signedIn: false, memberships: [], billingMemberships: [] });
+		expect(status).toEqual({ isMember: false, signedIn: false, memberships: [], billingMemberships: [], pendingRequests: [] });
 	});
 
 	it("reports no membership for an unknown or expired session", async () => {
@@ -118,8 +118,8 @@ describe("membership status", () => {
 			now: NOW,
 		});
 
-		expect(unknown).toEqual({ isMember: false, signedIn: false, memberships: [], billingMemberships: [] });
-		expect(expired).toEqual({ isMember: false, signedIn: false, memberships: [], billingMemberships: [] });
+		expect(unknown).toEqual({ isMember: false, signedIn: false, memberships: [], billingMemberships: [], pendingRequests: [] });
+		expect(expired).toEqual({ isMember: false, signedIn: false, memberships: [], billingMemberships: [], pendingRequests: [] });
 	});
 
 	it("returns a member's own membership with no personal or Stripe identifiers", async () => {
@@ -135,7 +135,7 @@ describe("membership status", () => {
 			now: NOW,
 		});
 
-		expect(Object.keys(status).sort()).toEqual(["billingMemberships", "isMember", "memberships", "signedIn"]);
+		expect(Object.keys(status).sort()).toEqual(["billingMemberships", "isMember", "memberships", "pendingRequests", "signedIn"]);
 		expect(status.isMember).toBe(true);
 		expect(status.memberships).toHaveLength(1);
 		expect(Object.keys(status.memberships[0]!).sort()).toEqual([
@@ -179,7 +179,7 @@ describe("membership status", () => {
 			now: NOW,
 		});
 
-		expect(status).toEqual({ isMember: false, signedIn: true, memberships: [], billingMemberships: [] });
+		expect(status).toEqual({ isMember: false, signedIn: true, memberships: [], billingMemberships: [], pendingRequests: [] });
 	});
 
 	it("reports signed out for a session with no subjects, an expired one, and a deleted one", async () => {
@@ -313,7 +313,7 @@ describe("membership status", () => {
 			now: NOW,
 		});
 
-		expect(status).toEqual({ isMember: false, signedIn: true, memberships: [], billingMemberships: [] });
+		expect(status).toEqual({ isMember: false, signedIn: true, memberships: [], billingMemberships: [], pendingRequests: [] });
 	});
 
 	it("reports nothing for a stored session keyed by an email", async () => {
@@ -338,7 +338,7 @@ describe("membership status", () => {
 			now: NOW,
 		});
 
-		expect(status).toEqual({ isMember: false, signedIn: false, memberships: [], billingMemberships: [] });
+		expect(status).toEqual({ isMember: false, signedIn: false, memberships: [], billingMemberships: [], pendingRequests: [] });
 	});
 
 	it("ignores a membership entitlement held by an email address", async () => {
@@ -533,6 +533,8 @@ describe("membership plans", () => {
 				],
 				trialDays: null,
 				currency: "gbp",
+				kind: "paid",
+				requiresApproval: false,
 			},
 			{
 				ruleId: "rule-videos",
@@ -543,6 +545,8 @@ describe("membership plans", () => {
 				offers: [{ interval: "month", price: 12 }],
 				trialDays: 7,
 				currency: "gbp",
+				kind: "paid",
+				requiresApproval: false,
 			},
 		]);
 	});

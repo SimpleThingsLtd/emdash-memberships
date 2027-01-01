@@ -719,6 +719,41 @@ export async function hasMembershipCapability(request: Request, name: string): P
 	return (await getReaderCapabilities(request)).capabilities.includes(name);
 }
 
+export type MemberOnlyAccess = { allowed: boolean; message: string | null };
+
+/**
+ * Whether the reader making this request may use a members-only feature
+ * gated by a named capability (Memberships -> Named entitlements), and what
+ * to tell them when they may not. Built for gating a comment form and list
+ * together (see README.md > "Comments for members only"), but the check
+ * itself is generic: any named capability works.
+ *
+ * This is a thin helper, not a new access decision: it calls
+ * hasMembershipCapability() for the grant and getMembershipStatus() only to
+ * choose which of two messages to show, so a page does not have to spell
+ * out both calls and both messages itself. Pages using it must still send
+ * `Cache-Control: private, no-store`, like any other reader-specific check.
+ *
+ * UI convenience, not a data-layer gate: this governs only the themed page
+ * built around it. EmDash's own `/_emdash/api/comments/:collection/:id`
+ * (GET to list, POST to submit) is public and carries no Memberships hook,
+ * so it stays reachable by anyone who knows or guesses the collection and
+ * content ID, whatever this check decides -- the same disclosed limitation
+ * decision 17 records for search (docs/SECURITY_BOUNDARIES.md > "Search and
+ * gated collections"). Do not rely on this for comments that must actually
+ * stay private; see README.md > "Comments for members only" before use.
+ */
+export async function memberOnlyAccess(request: Request, capability: string): Promise<MemberOnlyAccess> {
+	if (await hasMembershipCapability(request, capability)) return { allowed: true, message: null };
+	const status = await getMembershipStatus(request);
+	return {
+		allowed: false,
+		message: status.signedIn
+			? "Your membership does not include this. See /membership to find a plan that does."
+			: "Sign in with a membership that includes this to continue.",
+	};
+}
+
 /** Membership plans that can be bought from a plan button, for a membership page. */
 export async function listMembershipPlans(request: Request): Promise<MembershipPlan[]> {
 	const result = await invokeRoute<PlansRouteOutput>(
@@ -804,6 +839,28 @@ export async function signInChallengeSiteKey(): Promise<string | null> {
 	}
 	return getEmCashConfig().turnstileSiteKey || null;
 }
+
+/**
+ * The site's own default reader locale (EM_CASH_READER_LOCALE, default
+ * "en"), for `resolveReaderLocale()` when a request carries no EmDash/Astro
+ * i18n locale and no component overrides it.
+ */
+export function readerDefaultLocale(): string {
+	return getEmCashConfig().readerLocale;
+}
+
+export {
+	formatReaderDate,
+	formatReaderDateTime,
+	formatReaderMoney,
+	interpolate,
+	readerLocales,
+	readerMessages,
+	resolveReaderLocale,
+	READER_LOCALES,
+	type ReaderLocale,
+	type ReaderMessages,
+} from "./lib/ui/locale/index.js";
 
 /**
  * Asks for a sign-in link to be mailed to `email`. Typing an address grants
@@ -914,6 +971,38 @@ export async function signOut(request: Request): Promise<SignOutResult> {
 			message: SIGNIN_FAILED,
 			cookies: [clearedSessionCookie(requestUsesSecureTransport(request))],
 		};
+	}
+}
+
+/** What `signOutOtherSessions` reports. */
+export interface SignOutOtherSessionsResult {
+	ok: boolean;
+	/** Safe to show the reader. Never says how many devices, if any, were signed out. */
+	message: string;
+	/**
+	 * Set only on success: a fresh session cookie for this browser, so it
+	 * keeps working after every other session for the reader is revoked.
+	 */
+	cookies: CookieInstruction[];
+}
+
+/**
+ * "Sign out of my other devices": revokes every other session holding any
+ * subject this browser's own session holds, and keeps this browser signed
+ * in under a new session. Call it from a POST, from a signed-in reader.
+ * Rate limited like the rest of the `signin` route.
+ */
+export async function signOutOtherSessions(request: Request): Promise<SignOutOtherSessionsResult> {
+	try {
+		const result = await invokeRoute<SignInRouteOutput>(
+			request,
+			"signin",
+			{ action: "signout-others" },
+			"Failed to sign out other devices",
+		);
+		return { ok: result.ok, message: result.message, cookies: result.ok ? (result.cookies ?? []) : [] };
+	} catch (error) {
+		return { ok: false, message: signInFailureMessage(error, SIGNIN_FAILED), cookies: [] };
 	}
 }
 

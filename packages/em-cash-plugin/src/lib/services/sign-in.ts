@@ -1,4 +1,5 @@
 import { verifyHumanChallenge } from "../turnstile.js";
+import { parseReaderLocale } from "../config.js";
 import { DEFAULT_READER_SIGN_IN } from "../reader-signin-policy.js";
 
 import type { Answers } from "../member-tools/profile.js";
@@ -224,7 +225,7 @@ export async function requestSignInLink(input: {
 	const nowIso = now.toISOString();
 	// Counted for every address, known or not, so the limit says nothing.
 	const policy = input.config.readerSignIn ?? DEFAULT_READER_SIGN_IN;
-	const allowed = await input.repositories.signInTokens.consumeAddressAllowance(emailKey, now, policy.maxLinksPerEmailPerHour);
+	const allowed = await input.repositories.signInTokens.consumeAddressAllowance(emailKey, now, policy.maxLinksPerEmailPerHour, policy.maxLinksPerEmailPerMinute);
 	const known = await isKnownAddress(input.repositories, emailKey, nowIso);
 
 	if ((known || input.purpose === "purchase" || input.purpose === "signup") && allowed) {
@@ -314,6 +315,14 @@ export async function completeSignIn(input: {
 	teamNotice?: (notice: TeamNotice) => Promise<void>;
 	teamLog?: { warn(message: string): void };
 	accountPath?: string;
+	/**
+	 * The reader's locale, for membership emails: "the locale the reader
+	 * used when they... last signed in". Not read from the browser's request
+	 * body; the caller supplies it (the theme's own `Astro.currentLocale` or
+	 * similar), so it can only ever be a display preference, never a new
+	 * capability a reader's own request could grant itself.
+	 */
+	locale?: string;
 	now?: Date;
 }): Promise<SignInRouteOutput> {
 	const invalid: SignInRouteOutput = { ok: false, message: SIGNIN_LINK_INVALID };
@@ -353,6 +362,11 @@ export async function completeSignIn(input: {
 			secureCookies: requestUsesSecureTransport(input.request),
 			now,
 		});
+		if (input.locale) {
+			// A display preference, not an accounting figure: never retried, and
+			// never lets a storage hiccup fail the sign-in that already succeeded.
+			await input.repositories.readers.recordLocale(emailKey, parseReaderLocale(input.locale)).catch(() => {});
+		}
 		return {
 			ok: true,
 			message: SIGNIN_COMPLETED,

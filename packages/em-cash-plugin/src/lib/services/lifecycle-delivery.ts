@@ -15,12 +15,38 @@ import type { EmCashRepositories } from "../repositories/index.js";
 import { membershipOfferPreference, saveMembershipOfferPreference, type LifecycleJob, type LifecycleJobSource } from "../repositories/lifecycle-delivery.js";
 import { emailErrorName, type EmailDelivery } from "../repositories/membership-emails.js";
 import { sanitizeReturnPath } from "../return-path.js";
+import { scheduledImportStop } from "./subscription-access.js";
 import type { EmCashConfig, SessionSubject, SubscriptionRecord } from "../types.js";
 import { formatEmailDate, membershipEmailOrigin, type MembershipEmailRuntime } from "./membership-emails.js";
 import { currentSession } from "./reader-session.js";
 import { signInSiteName } from "./sign-in.js";
 
 export { membershipOfferPreference, saveMembershipOfferPreference };
+
+/**
+ * The locale a scheduled member email renders in: the reader record tied to
+ * this particular subscription (by Stripe customer ID, the same way
+ * `resolveMemberLocale` in `membership-emails.ts` does for the ten core
+ * events), else the newest reader record for the address, else the site
+ * default. The customer-ID lookup matters because one address can hold more
+ * than one reader record (decision 18): without it, a reminder about this
+ * subscription could pick up the locale last recorded against an unrelated
+ * record for the same address. Never throws: a lookup failure falls back to
+ * the default.
+ */
+async function resolveReaderEmailLocale(repositories: EmCashRepositories, email: string, siteDefault: string, stripeCustomerId?: string): Promise<string> {
+	try {
+		if (stripeCustomerId) {
+			const reader = await repositories.readers.findByStripeCustomerId(stripeCustomerId);
+			if (reader?.locale) return reader.locale;
+		}
+		const [reader] = await repositories.readers.listByEmailKey(email);
+		if (reader?.locale) return reader.locale;
+	} catch {
+		// A storage hiccup must never block a membership email.
+	}
+	return siteDefault;
+}
 
 export async function readerOfferPreference(repositories: EmCashRepositories, kv: KVAccess, request: Request, enabled?: boolean) {
 	if (enabled !== undefined && (request.method !== "POST" || !isSameSitePost(request))) {
@@ -122,7 +148,10 @@ function confirmedTrialEnd(snapshot: StripeSubscriptionSnapshot, now: Date) {
 		remaining > 0 && remaining <= 3 * DAY + 5 * MINUTE ? end : null;
 }
 
-/** Called only after subscription sync confirms this site's purchase and its current Stripe customer. */
+/**
+ * Called only after subscription sync confirms this site's purchase and its
+ * current Stripe customer.
+ */
 export async function queueSubscriptionLifecycle(input: DeliveryContext & {
 	record: SubscriptionRecord;
 	snapshot: StripeSubscriptionSnapshot;
@@ -140,6 +169,25 @@ export async function queueSubscriptionLifecycle(input: DeliveryContext & {
 				source: { type: "subscription", id: record.id, emailHash: await sha256Hex(email), date },
 			}, JSON.stringify([record.id, date]));
 		}
+	}
+	// Access-ending reminder: switchable, off by default (decision 31's
+	// approach to new email). Scheduled `accessEndingDays` before the
+	// subscription's own scheduled stop -- never the renewal-retry grace
+	// `entitlementStateFor` adds for a subscription still trying to renew
+	// (decision 9): a subscription set to cancel at period end will not
+	// renew, so no grace belongs in this date. Still live (not yet
+	// "canceled") while this fires. No Stripe call: the stop is read from
+	// the stored record alone, both now and again, from the stored record
+	// alone, when the job is due (below).
+	const scheduledStop = record.cancelAtPeriodEnd && record.status !== "canceled"
+		? scheduledImportStop(record, record.currentPeriodEnd, record.paidThrough)
+		: null;
+	if (scheduledStop && config.membershipEmails.enabled["member.access_ending"]) {
+		const reminderAt = new Date(Date.parse(scheduledStop) - config.accessEndingDays * DAY);
+		await enqueue(input, {
+			kind: "member.access_ending", state: "pending", attempts: 0, dueAt: reminderAt.toISOString(),
+			source: { type: "subscription", id: record.id, emailHash: await sha256Hex(email), date: scheduledStop },
+		}, JSON.stringify(["access_ending", record.id, scheduledStop]));
 	}
 	if (record.status !== "canceled" || !record.endedAt || !config.membershipEmails.enabled["member.win_back"]) return;
 	// Allow independently prepaid time to run out first. The stable Stripe ending identifies a replay.
@@ -171,7 +219,7 @@ async function hasCurrentMembership(repositories: EmCashRepositories, email: str
 		subscriptions.some((sub) => ["active", "trialing", "past_due", "paused"].includes(sub.status));
 }
 
-type Destination = { recipient: string; recipientName?: string; planName: string; price: string; date: string; actionPath?: string; personalMessage?: string; redeemBy?: string };
+type Destination = { recipient: string; recipientName?: string; planName: string; price: string; date: string; actionPath?: string; personalMessage?: string; redeemBy?: string; stripeCustomerId?: string };
 type Disposition = { status: "skipped" | "retry"; reason: string };
 
 async function resolveGiftNotice(input: DeliveryContext, job: LifecycleJob, source: Extract<LifecycleJobSource, { type: "notice" }>, now: Date): Promise<Destination | Disposition> {
@@ -228,6 +276,12 @@ async function resolveDestination(input: DeliveryContext, job: LifecycleJob, sou
 		if (!fresh.enabled || !fresh.subscription) return { status: "retry", reason: "stripe_unavailable" };
 		if (fresh.subscription.id !== source.id || fresh.subscription.customerId !== record.stripeCustomerId ||
 			confirmedTrialEnd(fresh.subscription, now) !== source.date) return { status: "skipped", reason: "trial_changed" };
+	} else if (job.kind === "member.access_ending") {
+		// No Stripe call: resuming or rescheduling only ever reaches this
+		// reminder through the stored record a webhook already synced.
+		if (!record.cancelAtPeriodEnd || record.status === "canceled") return { status: "skipped", reason: "resumed" };
+		const scheduledStop = scheduledImportStop(record, record.currentPeriodEnd, record.paidThrough);
+		if (scheduledStop !== source.date) return { status: "skipped", reason: "schedule_changed" };
 	} else {
 		if (record.status !== "canceled" || record.endedAt !== source.date || await hasCurrentMembership(repositories, email, record, now)) {
 			return { status: "skipped", reason: "membership_current" };
@@ -238,6 +292,7 @@ async function resolveDestination(input: DeliveryContext, job: LifecycleJob, sou
 	return {
 		recipient: email, planName: cleanEmailValue(rule?.name, 80) ?? "Membership", date: source.date,
 		price: `${formatMoney(record.priceUsd, record.currency ?? "usd")} a ${record.interval}`,
+		stripeCustomerId: record.stripeCustomerId,
 	};
 }
 
@@ -282,7 +337,6 @@ async function deliverJob(input: DeliveryContext, id: string): Promise<void> {
 	let submitted = false;
 	try {
 		const site = membershipEmailOrigin(config.publicSiteUrl);
-		const template = await repositories.membershipEmails.template(job.kind);
 		const destination = await resolveDestination(input, job, job.source, now);
 		if ("status" in destination) {
 			outcome = destination.status;
@@ -292,13 +346,26 @@ async function deliverJob(input: DeliveryContext, id: string): Promise<void> {
 			reason = "problem" in site ? `site_url_${site.problem}` : "no_email_provider";
 		} else {
 			const siteName = signInSiteName(runtime.siteName, site.origin);
+			// Only the translated scheduled kinds need the reader's own
+			// locale (an extra storage read); gift, team and founding notices
+			// render in English regardless, so looking it up for them would
+			// cost a read for nothing.
+			const translatable =
+				job.kind === "member.trial_ending" ||
+				job.kind === "member.win_back" ||
+				job.kind === "member.access_ending" ||
+				job.kind === "member.plan_approved";
+			const locale = translatable
+				? await resolveReaderEmailLocale(repositories, destination.recipient, config.readerLocale, destination.stripeCustomerId)
+				: config.readerLocale;
+			const template = await repositories.membershipEmails.template(job.kind, locale);
 			const facts: MembershipEmailFacts = {
 				siteName, planName: destination.planName, price: destination.price, date: formatEmailDate(destination.date),
 				accountUrl: new URL(config.signInPath, site.origin).href, today: formatEmailDate(now.toISOString()),
 				welcomeUrl: null, memberName: null, memberEmail: null, dateHasPassed: false, trial: job.kind === "member.trial_ending", endReason: null,
 			};
 			const action = destination.actionPath ? new URL(destination.actionPath, site.origin).href : undefined;
-			const built = renderLifecycleEmail(job.kind, facts, template?.value, action);
+			const built = renderLifecycleEmail(job.kind, facts, template?.value, action, locale);
 			if (destination.recipientName) {
 				const greeting = "Hi " + destination.recipientName + ",";
 				built.text = greeting + "\n\n" + built.text;
