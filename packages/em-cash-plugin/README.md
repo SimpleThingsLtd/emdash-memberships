@@ -1635,10 +1635,9 @@ equivalent authenticated admin JSON route, nothing does today. A storage
 problem while recording never fails the tool call itself — it is logged and
 the most recent failure is shown as a banner on **Memberships → Ending
 soon**, next to a table of the last 25 calls. Rows are kept for 30 days;
-pruning runs roughly hourly and keeps going within that hour while it keeps
-finding a full page to remove, up to a bounded number of pages, so normal
-volumes stay near the 30-day steady state. See
-`docs/MEMBERSHIPS_0_7_MCP.md` for the full design.
+cleanup checks hourly. Node removes up to 1,000 expired records in one run.
+Workers remove up to 100 and check again on the next five-minute mail tick
+if the batch was full. Watch **Ending soon** for a persistent backlog.
 
 ### Membership events and integrations
 

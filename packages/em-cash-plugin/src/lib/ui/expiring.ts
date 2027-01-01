@@ -107,9 +107,9 @@ export function buildExpiringPage(input: {
 	if (input.pruneBacklog) {
 		output.push(
 			blocks.banner({
-				title: "The audit log is growing faster than it is pruned",
+				title: "Audit cleanup may have more work",
 				description:
-					"The hourly cleanup has kept finding a full page of expired rows to remove. Call volume may be unusually high; check what is calling these tools so often.",
+					"The last cleanup filled its batch of expired rows. If this message persists, check how often clients call these tools.",
 				variant: "alert",
 			}),
 		);

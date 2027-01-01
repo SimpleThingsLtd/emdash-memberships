@@ -5,7 +5,7 @@ import type { AdminInteraction, BlockResponse, EmCashConfig } from "../types.js"
 import { buildExpiringPage, EXPIRING_PAGE_TABLE_LIMIT, MCP_AUDIT_TABLE_LIMIT } from "../ui/expiring.js";
 import { membersEndingSoon, STAGES, type ExpiringMembership } from "./membership-expiring.js";
 import { MCP_AUDIT_FAILURE_KV_KEY } from "./membership-mcp.js";
-import { MCP_AUDIT_PRUNE_BACKLOG_KV_KEY } from "./mcp-audit-retention.js";
+import { auditCleanupPending } from "./mcp-audit-retention.js";
 
 const DEFAULT_WINDOW_DAYS = 14;
 const WINDOW_OPTIONS = new Set([7, 14, 30, 60, 90]);
@@ -84,7 +84,7 @@ export async function expiringAdminPage(
 		collectExpiring(input.repositories, input.config, input.kv, days, now),
 		input.repositories.mcpAudit.listRecent(MCP_AUDIT_TABLE_LIMIT),
 		input.kv.get<{ tool: string; at: string }>(MCP_AUDIT_FAILURE_KV_KEY),
-		input.kv.get<string>(MCP_AUDIT_PRUNE_BACKLOG_KV_KEY),
+		auditCleanupPending(input.kv),
 	]);
-	return buildExpiringPage({ days, items, truncated, incomplete, recentCalls, auditFailure, pruneBacklog: Boolean(pruneBacklog) });
+	return buildExpiringPage({ days, items, truncated, incomplete, recentCalls, auditFailure, pruneBacklog });
 }
