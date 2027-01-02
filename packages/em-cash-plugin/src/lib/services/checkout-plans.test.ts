@@ -286,6 +286,16 @@ describe("a plan that needs approval (plans on request)", () => {
 		await repositories.membershipRequests.apply({ rule: approvalPlan, emailKey, answers: {}, now: new Date().toISOString() });
 		const stored = await repositories.membershipRequests.getVersioned(await membershipRequestId(approvalPlan.id, emailKey));
 		await repositories.membershipRequests.saveIfUnchanged({ ...stored!.record, status: "approved" }, stored!.revision);
+		const { token } = await repositories.sessions.create({
+			subjects: ["buyer", "other"].map(name => ({ subjectType: "member" as const, subjectId: "member:" + name + "@example.com" })),
+			expiresAt: null,
+		});
+		const ambiguous = await handleCheckout({
+			repositories, config, payload: payload as CheckoutRouteInput, resolveContent: async () => postContent,
+			request: new Request(request, { headers: { cookie: "em_cash_session=" + token } }), readerId: "reader-1",
+		});
+		expect(ambiguous).toMatchObject({ error: expect.stringContaining("needs approval") });
+		expect(createSessionMock).not.toHaveBeenCalled();
 		await run(repositories, payload);
 		expect(createSessionMock).toHaveBeenCalledOnce();
 	});

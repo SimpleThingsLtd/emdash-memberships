@@ -318,6 +318,27 @@ describe("deciding an application", () => {
 		expect(await repositories.entitlements.listGrants()).toHaveLength(1);
 	});
 
+	it.each([false, true])("recovers a deleted plan after interruption with grant=%s", async (granted) => {
+		const repositories = await freePlan();
+		await memberRequest(repositories, "reader@example.com", "free-plan");
+		const id = await membershipRequestId("free-plan", "reader@example.com");
+		const args = { repositories, config, emails: noopEmails, id, actor: "first" };
+		const requests = repositories.membershipRequests;
+		const save = requests.saveIfUnchanged.bind(requests);
+		vi.spyOn(requests, "saveIfUnchanged").mockImplementationOnce(async (record, revision) => {
+			const result = await save(record, revision);
+			if (!granted) await repositories.rules.delete("free-plan");
+			return result;
+		}).mockResolvedValueOnce(false);
+		expect((await decideMembershipRequest({ ...args, approve: true })).ok).toBe(false);
+		vi.restoreAllMocks();
+		if (granted) await repositories.rules.delete("free-plan");
+		expect((await decideMembershipRequest({ ...args, approve: !granted })).ok).toBe(false);
+		expect((await decideMembershipRequest({ ...args, approve: granted })).ok).toBe(true);
+		expect((await requests.get(id))?.status).toBe(granted ? "approved" : "rejected");
+		expect(await repositories.entitlements.listGrants()).toHaveLength(granted ? 1 : 0);
+	});
+
 	it("two administrators deciding the same application at once: exactly one wins, and no second grant or decision is ever made", async () => {
 		const repositories = await freePlan();
 		await memberRequest(repositories, "reader@example.com", "free-plan");

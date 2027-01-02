@@ -90,7 +90,7 @@ export async function startVerifiedSubscriptionCheckout(input: {
 	}
 
 	// Entry paywalls and plan pages must check the same verified billing identity.
-	if (input.rule.requiresApproval && !(await input.repositories.membershipRequests.findApproved(input.rule.id, verifiedEmailKey))) {
+	if (input.rule.requiresApproval && (emails.length !== 1 || !(await input.repositories.membershipRequests.findApproved(input.rule.id, verifiedEmailKey)))) {
 		return { enabled: true, error: "This plan needs approval before you can join. Apply from the membership page." };
 	}
 

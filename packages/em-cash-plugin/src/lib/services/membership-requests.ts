@@ -1,10 +1,11 @@
+import { PluginRouteError } from "emdash";
 import { emailKeyFromMemberSubjectId } from "../email.js";
 import { isMembershipRule } from "../subscription-plans.js";
 import { validateAnswers, type Question } from "../member-tools/profile.js";
 import { membershipRequestId } from "../repositories/membership-requests.js";
 import type { EmCashRepositories } from "../repositories/index.js";
 import { freeJoinGrantId } from "./free-plans.js";
-import { grantMembership } from "./grants.js";
+import { findLiveGrant, grantMembership } from "./grants.js";
 import { queueMembershipNotice } from "./lifecycle-delivery.js";
 import type { MembershipEmailRuntime } from "./membership-emails.js";
 import { currentSession } from "./reader-session.js";
@@ -24,7 +25,7 @@ import type {
  * and grants nothing. Approving a free plan writes an ordinary owner-grant
  * entitlement through `grantMembership`. Approving a paid plan records an
  * approval that lets the reader start Stripe Checkout for it (checked in
- * `handlePlanCheckout`); it never creates a subscription itself.
+ * `startVerifiedSubscriptionCheckout`); it never creates a subscription itself.
  */
 
 export const REQUEST_SIGN_IN_REQUIRED =
@@ -122,41 +123,59 @@ export async function decideMembershipRequest(input: {
 		typeof input.note === "string" && input.note.trim()
 			? input.note.trim().slice(0, DECISION_NOTE_MAX_LENGTH)
 			: null;
-	// Claim before granting. A rejection either wins the same revision or sees
-	// the claim. An interrupted approval resumes with the same grant ID.
-	if (record.freeApproval && !input.approve) return { ok: false, error: DECISION_ALREADY_MADE };
-	const actor = record.freeApproval?.actor ?? input.actor;
-	let rule: RuleRecord | null = null;
-	if (input.approve) {
-		rule = await input.repositories.rules.get(record.ruleId);
-		if (!rule) return { ok: false, error: DECISION_PLAN_GONE };
-		if (record.freeApproval && rule.model !== "free") return { ok: false, error: DECISION_PLAN_GONE };
-		if (rule.model === "free") {
-			if (!record.freeApproval) {
-				const claimed = { ...record, freeApproval: { actor, note }, updatedAt: nowIso };
-				if (!(await input.repositories.membershipRequests.saveIfUnchanged(claimed, revision))) {
-					return { ok: false, error: DECISION_CHANGED };
-				}
-				const current = await input.repositories.membershipRequests.getVersioned(record.id);
-				if (!current?.record.freeApproval || current.record.status !== "pending") return { ok: false, error: DECISION_CHANGED };
-				revision = current.revision;
-			}
-			const id = await freeJoinGrantId(record.emailKey, rule.id);
-			const grant = await grantMembership({ repositories: input.repositories, email: record.emailKey, ruleId: rule.id, grantedBy: null, id, now });
-			if (!grant.ok) return { ok: false, error: grant.error };
-		}
-	}
+	const { repositories } = input;
+	const rule = input.approve || record.freeApproval ? await repositories.rules.get(record.ruleId) : null;
+	const freeDecision = !!record.freeApproval || (input.approve && rule?.model === "free");
+	const actor = input.approve && record.freeApproval ? record.freeApproval.actor : input.actor;
 	const decided: MembershipRequestRecord = {
 		...record,
 		status: desired,
 		decidedAt: nowIso,
 		decidedBy: actor,
-		note: record.freeApproval ? record.freeApproval.note : note,
+		note: input.approve && record.freeApproval ? record.freeApproval.note : note,
 		updatedAt: nowIso,
 	};
 	delete decided.freeApproval;
-	if (!(await input.repositories.membershipRequests.saveIfUnchanged(decided, revision))) {
-		return { ok: false, error: DECISION_CHANGED };
+
+	async function persist(): Promise<string | null> {
+		if (freeDecision) {
+			// Only the winning revision may start a grant. A normal rejection
+			// can still win before the claim, even from another Worker.
+			if (!record.freeApproval) {
+				const claimed = { ...record, freeApproval: { actor, note }, updatedAt: nowIso };
+				if (!(await repositories.membershipRequests.saveIfUnchanged(claimed, revision))) return DECISION_CHANGED;
+			}
+			const current = await repositories.membershipRequests.getVersioned(record.id);
+			if (!current?.record.freeApproval || current.record.status !== "pending" ||
+				(record.freeApproval && current.revision !== revision)) return DECISION_CHANGED;
+			revision = current.revision;
+			const activeRule = await repositories.rules.get(record.ruleId);
+			if (activeRule?.model !== "free") {
+				// Deletion preserves existing grants. After a crash allow exactly
+				// the decision consistent with access, without creating a new grant.
+				const grant = await findLiveGrant({ repositories, email: record.emailKey, ruleId: record.ruleId, now });
+				if (input.approve && !grant) return DECISION_PLAN_GONE;
+				if (!input.approve && grant) return DECISION_ALREADY_MADE;
+			} else {
+				if (!input.approve) return DECISION_ALREADY_MADE;
+				const id = await freeJoinGrantId(record.emailKey, record.ruleId);
+				const grant = await grantMembership({ repositories, email: record.emailKey, ruleId: record.ruleId, grantedBy: null, id, now });
+				if (!grant.ok) return grant.error;
+			}
+		} else if (input.approve && !rule) {
+			return DECISION_PLAN_GONE;
+		}
+		return await repositories.membershipRequests.saveIfUnchanged(decided, revision) ? null : DECISION_CHANGED;
+	}
+
+	// Serialize recovery with any in-flight grant. The durable claim survives
+	// an interrupted Worker even after the existing rule mutation lease expires.
+	try {
+		const error = freeDecision ? await repositories.rules.withMutation(persist) : await persist();
+		if (error) return { ok: false, error };
+	} catch (error) {
+		if (error instanceof PluginRouteError && error.code === "RULES_BUSY") return { ok: false, error: DECISION_CHANGED };
+		throw error;
 	}
 	await input.repositories.memberEvent({
 		type: input.approve ? "member.plan_request_approved" : "member.plan_request_rejected",
@@ -166,7 +185,7 @@ export async function decideMembershipRequest(input: {
 		occurrence: record.id + "/" + nowIso,
 		at: nowIso,
 	});
-	if (input.approve && rule && rule.model !== "free") {
+	if (input.approve && rule && !freeDecision) {
 		await queueMembershipNotice({
 			repositories: input.repositories,
 			config: input.config,

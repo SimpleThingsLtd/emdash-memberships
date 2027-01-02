@@ -294,7 +294,7 @@ export async function getMembershipStatus(input: {
 			).filter((email): email is string => email !== null),
 		),
 	];
-	const approvedRuleIds = memberEmails[0]
+	const approvedRuleIds = memberEmails.length === 1 && memberEmails[0]
 		? await input.repositories.membershipRequests.listApprovedForEmail(memberEmails[0])
 		: [];
 	const pendingRequests = memberEmails.length
