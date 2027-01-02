@@ -7,6 +7,7 @@ import * as React from "react";
 import { MemberRegisterPage } from "./lib/member-tools/register-panel.js";
 import { MemberToolsPage } from "./lib/member-tools/admin-page.js";
 import { EM_CASH_PLUGIN_ID } from "./lib/types.js";
+import { quickExpectations } from "./lib/quick-expectations.js";
 import type { EditorAccessStatusRouteOutput, EditorProtection, EditorProtectionChange, QuickAccessChoice, QuickProtectionChange } from "./lib/types.js";
 
 interface PostAccessStatusFieldProps {
@@ -147,9 +148,7 @@ function QuickProtection({ data, saving, onSave }: {
 			access,
 			...(access === "plan" ? { planId: planId || undefined } : {}),
 			previewBlocks: nextBlocks,
-			expectedAccess: quick.access,
-			expectedPlanId: quick.planId,
-			expectedPreviewBlocks: quick.previewBlocks,
+			...quickExpectations(quick),
 		});
 	}
 

@@ -1,6 +1,6 @@
 {
   "name": "@simplethingsltd/emdash-memberships-setup",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "private": true,
   "description": "Directory setup guide for EmDash Memberships. It installs nothing and requests no permissions.",
   "type": "module",

@@ -13,7 +13,7 @@ describe("setup guide", () => {
 	it("tells the publisher to install the npm package", () => {
 		const page = renderSetupGuide();
 		const text = JSON.stringify(page);
-		const install = "pnpm add --save-exact @simplethingsltd/emdash-memberships@0.7.0";
+		const install = "pnpm add --save-exact @simplethingsltd/emdash-memberships@0.7.1";
 		const installation = readFileSync(new URL("../docs/installation.md", import.meta.url), "utf8");
 		expect(installation).toContain(install);
 		expect(text).toContain(install);

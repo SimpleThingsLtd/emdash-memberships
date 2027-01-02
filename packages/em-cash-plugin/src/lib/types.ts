@@ -12,7 +12,7 @@ import type { MembershipEmailSettings } from "./membership-email-config.js";
  * plugin; stored data is keyed by the ID.
  */
 export const EM_CASH_PLUGIN_ID = "em-cash";
-export const EM_CASH_PLUGIN_VERSION = "0.7.0";
+export const EM_CASH_PLUGIN_VERSION = "0.7.1";
 /** The npm package EmDash imports the plugin and its admin entry from. */
 export const EM_CASH_PACKAGE_NAME = "@simplethingsltd/emdash-memberships";
 export const EM_CASH_SESSION_COOKIE = "em_cash_session";
@@ -803,6 +803,8 @@ export interface MembershipRequestRecord {
 	/** The plan's profile-question answers the reader gave, if any. */
 	answers: Record<string, string | boolean | string[]>;
 	status: MembershipRequestStatus;
+	/** Durable decision claim while a free grant is being issued. Approve again to resume. */
+	freeApproval?: { actor: string; note: string | null };
 	createdAt: string;
 	updatedAt: string;
 	decidedAt?: string | null;
@@ -880,6 +882,8 @@ export interface MembershipRouteOutput {
 	billingMemberships: BillingMembershipSummary[];
 	/** Rule IDs this reader has a pending (undecided) application for. */
 	pendingRequests: string[];
+	/** Approved plans for the verified checkout address. Never a substitute for the server check. */
+	approvedRuleIds?: string[];
 }
 
 export interface BillingMembershipSummary extends MembershipSummary {

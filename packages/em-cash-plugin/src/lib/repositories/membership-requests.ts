@@ -37,6 +37,7 @@ export interface MembershipRequestsRepository {
 	saveIfUnchanged(record: MembershipRequestRecord, revision: string): Promise<boolean>;
 	/** Rule IDs this address has an undecided (pending) application for. */
 	listPendingForEmail(emailKey: string): Promise<string[]>;
+	listApprovedForEmail(emailKey: string): Promise<string[]>;
 	/** A live approval for this address on this rule, if any. */
 	findApproved(ruleId: string, emailKey: string): Promise<MembershipRequestRecord | null>;
 	/** Pending applications, oldest first (first in, first reviewed), paged. */
@@ -108,6 +109,11 @@ export function createMembershipRequestsRepository(
 
 		async listPendingForEmail(emailKey) {
 			const result = await collection.query({ where: { emailKey, status: "pending" }, limit: 100 });
+			return result.items.map((item) => item.data.ruleId);
+		},
+
+		async listApprovedForEmail(emailKey) {
+			const result = await collection.query({ where: { emailKey, status: "approved" }, limit: 100 });
 			return result.items.map((item) => item.data.ruleId);
 		},
 

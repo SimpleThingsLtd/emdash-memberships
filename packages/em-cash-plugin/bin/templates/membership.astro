@@ -29,8 +29,8 @@ if (checkout.redirectTo) {
 const status = await getMembershipStatus(Astro.request);
 const recurring = status.memberships.filter((membership) => !membership.oneTimeKind);
 const offered = (await listMembershipPlans(Astro.request)).filter((plan) => !coversScope(recurring, plan));
-const plans = offered.filter((plan) => plan.kind === "paid" && !plan.requiresApproval);
-const freePlans = offered.filter((plan) => plan.kind === "free" || plan.requiresApproval);
+const plans = offered.filter((plan) => plan.kind === "paid" && (!plan.requiresApproval || status.approvedRuleIds?.includes(plan.ruleId)));
+const freePlans = offered.filter((plan) => !plans.includes(plan));
 const profile = freePlans.length > 0 ? await memberProfile(Astro.request) : undefined;
 ---
 <html lang="en">

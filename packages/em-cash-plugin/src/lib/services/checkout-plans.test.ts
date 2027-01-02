@@ -1,3 +1,4 @@
+import { membershipRequestId } from "../repositories/membership-requests.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /*
@@ -276,6 +277,19 @@ describe("plan checkout", () => {
 describe("a plan that needs approval (plans on request)", () => {
 	const approvalPlan = rule({ id: "rule-approval", requiresApproval: true });
 
+	it("checks approval on the article paywall before contacting Stripe", async () => {
+		const repositories = await repositoriesWith(approvalPlan);
+		const payload = { action: "create", collection: "posts", entryId: postContent.entryId, slug: postContent.slug };
+		expect(await run(repositories, payload)).toMatchObject({ error: expect.stringContaining("needs approval") });
+		expect(createSessionMock).not.toHaveBeenCalled();
+		const emailKey = "buyer@example.com";
+		await repositories.membershipRequests.apply({ rule: approvalPlan, emailKey, answers: {}, now: new Date().toISOString() });
+		const stored = await repositories.membershipRequests.getVersioned(await membershipRequestId(approvalPlan.id, emailKey));
+		await repositories.membershipRequests.saveIfUnchanged({ ...stored!.record, status: "approved" }, stored!.revision);
+		await run(repositories, payload);
+		expect(createSessionMock).toHaveBeenCalledOnce();
+	});
+
 	it("refuses checkout without a live approval for this reader and plan, never calling Stripe", async () => {
 		const repositories = await repositoriesWith(approvalPlan);
 
@@ -290,7 +304,6 @@ describe("a plan that needs approval (plans on request)", () => {
 
 	it("refuses checkout for a different reader's approval", async () => {
 		const repositories = await repositoriesWith(approvalPlan);
-		const { membershipRequestId } = await import("../repositories/membership-requests.js");
 		const otherId = await membershipRequestId("rule-approval", "someoneelse@example.com");
 		await repositories.membershipRequests.apply({
 			rule: approvalPlan,
@@ -316,7 +329,6 @@ describe("a plan that needs approval (plans on request)", () => {
 
 	it("allows checkout once this reader's application for this exact plan is approved", async () => {
 		const repositories = await repositoriesWith(approvalPlan);
-		const { membershipRequestId } = await import("../repositories/membership-requests.js");
 		const id = await membershipRequestId("rule-approval", "buyer@example.com");
 		const applied = await repositories.membershipRequests.apply({
 			rule: approvalPlan,
@@ -340,7 +352,6 @@ describe("a plan that needs approval (plans on request)", () => {
 
 	it("still refuses once the application is rejected", async () => {
 		const repositories = await repositoriesWith(approvalPlan);
-		const { membershipRequestId } = await import("../repositories/membership-requests.js");
 		const id = await membershipRequestId("rule-approval", "buyer@example.com");
 		await repositories.membershipRequests.apply({
 			rule: approvalPlan,

@@ -14,12 +14,12 @@ Read the dated release posts for changes, supported hosts and upgrade instructio
 Works with `emdash` 1.4 to 1.8, `astro` 6 or 7 and React 18 or 19. Astro 7 needs
 Node.js 22.23.4 or newer.
 
-Memberships 0.7.0 supports the search tables in EmDash 1.8.0 through
+Memberships 0.7.1 supports the search tables in EmDash 1.8.0 through
 migration 102. Test the upgrade on a backup. After rebuilding search, check
 that a public title finds the right article and a phrase from the paid body
 returns nothing in either results or suggestions. [Protected search](#keep-gated-bodies-out-of-search)
 
-On EmDash 1.4, update to 0.7.0 to list and serve private downloads. Existing
+On EmDash 1.4, update to 0.7.1 to list and serve private downloads. Existing
 file definitions and per-member allowances carry over without a migration.
 
 New Workers site? [Prepare D1 before the first sign-in](https://emdashmemberships.com/changelog#first-sign-in).

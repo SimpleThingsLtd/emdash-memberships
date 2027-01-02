@@ -32,7 +32,6 @@ import { isCheckoutSessionId, isValidCollectionSlug } from "../content-locator.j
 import { requestUsesSecureTransport } from "../http-origin.js";
 import { returnPathname } from "../return-path.js";
 import { isSubscriptionRule, subscriptionPriceFor } from "../subscription-plans.js";
-import { sessionMemberEmail } from "./membership-requests.js";
 import type { MembershipEmailRuntime } from "./membership-emails.js";
 import {
 	finalizeSubscriptionCheckout,
@@ -723,18 +722,6 @@ async function handlePlanCheckout(input: {
 		(rule.scopeType !== "site" && rule.scopeType !== "collection")
 	) {
 		return { enabled: true, error: PLAN_UNAVAILABLE };
-	}
-	if (rule.requiresApproval) {
-		// Plans on request: approval never bypasses Stripe. It only lets the
-		// reader start this checkout; the subscription itself is unaffected.
-		const email = await sessionMemberEmail(input.repositories, input.request, new Date());
-		const approved = email ? await input.repositories.membershipRequests.findApproved(rule.id, email) : null;
-		if (!approved) {
-			return {
-				enabled: true,
-				error: "This plan needs approval before you can join. Apply from the membership page.",
-			};
-		}
 	}
 	const interval = input.payload.interval ?? rule.interval ?? "month";
 	const priceUsd = subscriptionPriceFor(rule, interval);

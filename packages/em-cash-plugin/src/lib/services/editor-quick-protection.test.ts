@@ -1,3 +1,4 @@
+import { quickExpectations } from "../quick-expectations.js";
 import { describe, expect, it } from "vitest";
 import { createTestConfig, createTestRepositories } from "../test-utils.js";
 import type { RuleRecord } from "../types.js";
@@ -16,6 +17,17 @@ function plan(id: string): RuleRecord {
 }
 
 describe("applyQuickProtection", () => {
+	it("overrides an inherited plan and still detects a concurrent direct change", async () => {
+		const repositories = createTestRepositories();
+		const sibling = { ...plan("original"), scopeType: "content" as const, scopeKey: "posts/original", requiredPlanId: "paid", lockedView: { kind: "teaser" as const, blocks: 2 } };
+		await repositories.rules.create(sibling);
+		const expected = quickExpectations(quickProtectionState(null, sibling, contentId));
+		await applyQuickProtection(repositories, contentId, { access: "free", ...expected }, config, now);
+		expect(await repositories.rules.findByScope("content", contentId)).toMatchObject({ free: true });
+		expect(await repositories.rules.get(sibling.id)).toMatchObject({ requiredPlanId: "paid" });
+		await expect(applyQuickProtection(repositories, contentId, { access: "signed_in", ...expected }, config, now)).rejects.toMatchObject({ code: "PROTECTION_CHANGED" });
+	});
+
 	it("creates a free override, a signed-in requirement, or a plan rule from nothing", async () => {
 		const repositories = createTestRepositories();
 		await applyQuickProtection(repositories, contentId, { access: "free" }, config, now);

@@ -89,6 +89,11 @@ export async function startVerifiedSubscriptionCheckout(input: {
 		};
 	}
 
+	// Entry paywalls and plan pages must check the same verified billing identity.
+	if (input.rule.requiresApproval && !(await input.repositories.membershipRequests.findApproved(input.rule.id, verifiedEmailKey))) {
+		return { enabled: true, error: "This plan needs approval before you can join. Apply from the membership page." };
+	}
+
 	// A Stripe return subject is useful for finding an existing purchase, but
 	// never substitutes for the proved member subject above. Also load EVERY
 	// customer recorded for the proved addresses, beyond the session's cap.

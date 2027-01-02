@@ -1,6 +1,6 @@
 {
   "name": "@simplethingsltd/emdash-memberships",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Memberships, paywalls and pay-per-article for EmDash sites: Stripe Billing, x402, and theme components.",
   "license": "MIT",
   "type": "module",

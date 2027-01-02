@@ -294,6 +294,9 @@ export async function getMembershipStatus(input: {
 			).filter((email): email is string => email !== null),
 		),
 	];
+	const approvedRuleIds = memberEmails[0]
+		? await input.repositories.membershipRequests.listApprovedForEmail(memberEmails[0])
+		: [];
 	const pendingRequests = memberEmails.length
 		? [
 				...new Set(
@@ -311,6 +314,7 @@ export async function getMembershipStatus(input: {
 		memberships,
 		billingMemberships,
 		pendingRequests,
+		...(approvedRuleIds.length ? { approvedRuleIds } : {}),
 		...(foundingBadges.length ? { foundingBadges } : {}),
 	};
 }

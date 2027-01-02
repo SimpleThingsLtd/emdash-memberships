@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 /*
  * Plans on request (0.7): a verified reader applies for a plan that needs
@@ -245,6 +245,12 @@ describe("deciding an application", () => {
 
 		expect(result.ok).toBe(true);
 		expect(await repositories.entitlements.listAll()).toHaveLength(0);
+		for (const email of ["reader@example.com", "other@example.com"]) {
+			const { token } = await repositories.sessions.create({ subjects: [{ subjectType: "member", subjectId: "member:" + email }], expiresAt: null });
+			const request = new Request("https://example.com/membership", { headers: { cookie: EM_CASH_SESSION_COOKIE + "=" + token } });
+			const status = await getMembershipStatus({ repositories, request });
+			expect(status.approvedRuleIds ?? []).toEqual(email === "reader@example.com" ? ["paid-plan"] : []);
+		}
 		expect(await repositories.membershipRequests.findApproved("paid-plan", "reader@example.com")).toMatchObject({
 			status: "approved",
 		});
@@ -279,6 +285,37 @@ describe("deciding an application", () => {
 
 		const conflicting = await decideMembershipRequest({ repositories, config, emails: noopEmails, id, approve: false, actor: "admin-2" });
 		expect(conflicting).toEqual({ ok: false, error: DECISION_ALREADY_MADE });
+	});
+
+	it("never leaves a grant when a competing rejection wins", async () => {
+		const repositories = await freePlan();
+		await memberRequest(repositories, "reader@example.com", "free-plan");
+		const id = await membershipRequestId("free-plan", "reader@example.com");
+		const args = { repositories, config, emails: noopEmails, id };
+		const requests = repositories.membershipRequests;
+		const save = requests.saveIfUnchanged.bind(requests);
+		vi.spyOn(requests, "saveIfUnchanged").mockImplementationOnce(async (record, revision) => {
+			expect((await decideMembershipRequest({ ...args, approve: false, actor: "second" })).ok).toBe(true);
+			return save(record, revision);
+		});
+		expect((await decideMembershipRequest({ ...args, approve: true, actor: "first" })).ok).toBe(false);
+		expect((await requests.get(id))?.status).toBe("rejected");
+		expect(await repositories.entitlements.listGrants()).toHaveLength(0);
+	});
+
+	it("resumes a claimed approval after an interrupted final save without granting twice", async () => {
+		const repositories = await freePlan();
+		await memberRequest(repositories, "reader@example.com", "free-plan");
+		const id = await membershipRequestId("free-plan", "reader@example.com");
+		const args = { repositories, config, emails: noopEmails, id };
+		const requests = repositories.membershipRequests;
+		const save = requests.saveIfUnchanged.bind(requests);
+		vi.spyOn(requests, "saveIfUnchanged").mockImplementationOnce(save).mockResolvedValueOnce(false);
+		expect((await decideMembershipRequest({ ...args, approve: true, actor: "first" })).ok).toBe(false);
+		expect((await decideMembershipRequest({ ...args, approve: false, actor: "second" })).ok).toBe(false);
+		expect((await decideMembershipRequest({ ...args, approve: true, actor: "second" })).ok).toBe(true);
+		expect(await requests.get(id)).toMatchObject({ status: "approved", decidedBy: "first" });
+		expect(await repositories.entitlements.listGrants()).toHaveLength(1);
 	});
 
 	it("two administrators deciding the same application at once: exactly one wins, and no second grant or decision is ever made", async () => {

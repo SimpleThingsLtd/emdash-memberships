@@ -175,6 +175,7 @@ function membershipRequestsRepository(
 			async listPendingForEmail() {
 				return [];
 			},
+			async listApprovedForEmail() { return []; },
 			async findApproved() {
 				return null;
 			},

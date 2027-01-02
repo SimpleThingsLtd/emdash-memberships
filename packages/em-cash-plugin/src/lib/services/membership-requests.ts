@@ -111,7 +111,8 @@ export async function decideMembershipRequest(input: {
 	const stored =
 		typeof input.id === "string" && input.id ? await input.repositories.membershipRequests.getVersioned(input.id) : null;
 	if (!stored) return { ok: false, error: DECISION_NOT_FOUND };
-	const { record, revision } = stored;
+	const { record } = stored;
+	let revision = stored.revision;
 	const desired: MembershipRequestStatus = input.approve ? "approved" : "rejected";
 	if (record.status !== "pending") {
 		if (record.status === desired) return { ok: true, record, already: true };
@@ -121,21 +122,25 @@ export async function decideMembershipRequest(input: {
 		typeof input.note === "string" && input.note.trim()
 			? input.note.trim().slice(0, DECISION_NOTE_MAX_LENGTH)
 			: null;
-	// Approving a free plan must grant access *before* the request is saved
-	// as "approved": saving first and granting after (the original order)
-	// could leave a request permanently stuck "approved" with no grant if the
-	// rule had just been deleted or the grant write lost a race. Granting
-	// first under a deterministic ID (the same one `joinFreePlan` uses) makes
-	// a retry after a save race idempotent rather than a second grant: see
-	// `writeGrant`'s "raced" branch. `grantedBy: null` is also what makes the
-	// result indistinguishable from a direct self-join, so the reader can
-	// later leave it from the account page; the approving administrator is
-	// recorded on the request itself (`decidedBy`), not the grant.
+	// Claim before granting. A rejection either wins the same revision or sees
+	// the claim. An interrupted approval resumes with the same grant ID.
+	if (record.freeApproval && !input.approve) return { ok: false, error: DECISION_ALREADY_MADE };
+	const actor = record.freeApproval?.actor ?? input.actor;
 	let rule: RuleRecord | null = null;
 	if (input.approve) {
 		rule = await input.repositories.rules.get(record.ruleId);
 		if (!rule) return { ok: false, error: DECISION_PLAN_GONE };
+		if (record.freeApproval && rule.model !== "free") return { ok: false, error: DECISION_PLAN_GONE };
 		if (rule.model === "free") {
+			if (!record.freeApproval) {
+				const claimed = { ...record, freeApproval: { actor, note }, updatedAt: nowIso };
+				if (!(await input.repositories.membershipRequests.saveIfUnchanged(claimed, revision))) {
+					return { ok: false, error: DECISION_CHANGED };
+				}
+				const current = await input.repositories.membershipRequests.getVersioned(record.id);
+				if (!current?.record.freeApproval || current.record.status !== "pending") return { ok: false, error: DECISION_CHANGED };
+				revision = current.revision;
+			}
 			const id = await freeJoinGrantId(record.emailKey, rule.id);
 			const grant = await grantMembership({ repositories: input.repositories, email: record.emailKey, ruleId: rule.id, grantedBy: null, id, now });
 			if (!grant.ok) return { ok: false, error: grant.error };
@@ -145,17 +150,18 @@ export async function decideMembershipRequest(input: {
 		...record,
 		status: desired,
 		decidedAt: nowIso,
-		decidedBy: input.actor,
-		note,
+		decidedBy: actor,
+		note: record.freeApproval ? record.freeApproval.note : note,
 		updatedAt: nowIso,
 	};
+	delete decided.freeApproval;
 	if (!(await input.repositories.membershipRequests.saveIfUnchanged(decided, revision))) {
 		return { ok: false, error: DECISION_CHANGED };
 	}
 	await input.repositories.memberEvent({
 		type: input.approve ? "member.plan_request_approved" : "member.plan_request_rejected",
 		email: record.emailKey,
-		actor: input.actor,
+		actor,
 		resource: record.id,
 		occurrence: record.id + "/" + nowIso,
 		at: nowIso,
